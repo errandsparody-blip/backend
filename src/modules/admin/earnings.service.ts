@@ -91,19 +91,23 @@ export class EarningsService {
 
   // --- earnings computation -----------------------------------------------
 
-  /** Fulfillment earnings for an admin over [from, to). */
+  /**
+   * Fulfillment earnings for an admin over [from, to). Computed EXACTLY like the
+   * Fulfillment activity report (the agreed source of truth): sum each order's
+   * fulfillment fee for orders this admin PACKED (packed_by_user_id) with a
+   * packed_at in the window, excluding cancelled / returned orders (fee
+   * refunded). The old version keyed off processing_user_id — a transient claim
+   * cleared when the order finished — and the ledger charge time, which made
+   * earnings read $0 even when the activity report clearly showed work.
+   */
   async fulfillmentEarnings(adminUserId: string, from: Date, to: Date): Promise<EarningsBreakdown> {
     const rows = await this.prisma.$queryRaw<Array<{ gross: bigint }>>(Prisma.sql`
-      SELECT COALESCE(SUM(-le.amount_cents), 0)::bigint AS gross
-      FROM ledger_entries le
-      JOIN orders o ON o.id::text = le.reference_id
-      WHERE le.type = 'FULFILLMENT' AND le.reference_type = 'order'
-        AND o.processing_user_id = ${adminUserId}::uuid
-        -- An order that was cancelled or returned had its fulfillment fee
-        -- refunded, so it earns the admin nothing — exclude it. (Previously
-        -- these still counted, inflating the pay.)
+      SELECT COALESCE(SUM(o.fulfillment_fee_cents), 0)::bigint AS gross
+      FROM orders o
+      WHERE o.packed_by_user_id = ${adminUserId}::uuid
+        AND o.packed_at IS NOT NULL
         AND o.status NOT IN ('CANCELLED', 'RETURNED')
-        AND le.created_at >= ${from} AND le.created_at < ${to}
+        AND o.packed_at >= ${from} AND o.packed_at < ${to}
     `);
     const gross = Number(rows[0]?.gross ?? 0);
     const { platformBps, processingBps } = await this.getFeeSettings();
@@ -195,13 +199,13 @@ export class EarningsService {
       const rows = await this.prisma.$queryRaw<
         Array<{ order_number: number; status: string; amount_cents: bigint }>
       >(Prisma.sql`
-        SELECT o.order_number, o.status::text AS status, (-le.amount_cents)::bigint AS amount_cents
-        FROM ledger_entries le
-        JOIN orders o ON o.id::text = le.reference_id
-        WHERE le.type = 'FULFILLMENT' AND le.reference_type = 'order'
-          AND o.processing_user_id = ${adminUserId}::uuid
-          AND le.created_at >= ${from} AND le.created_at < ${to}
-        ORDER BY le.created_at DESC
+        SELECT o.order_number, o.status::text AS status,
+               o.fulfillment_fee_cents::bigint AS amount_cents
+        FROM orders o
+        WHERE o.packed_by_user_id = ${adminUserId}::uuid
+          AND o.packed_at IS NOT NULL
+          AND o.packed_at >= ${from} AND o.packed_at < ${to}
+        ORDER BY o.packed_at DESC
       `);
       for (const r of rows) {
         const counted = r.status !== "CANCELLED" && r.status !== "RETURNED";
