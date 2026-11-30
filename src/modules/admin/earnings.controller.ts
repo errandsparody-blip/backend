@@ -124,6 +124,18 @@ export class EarningsController {
     return this.earnings.list({ adminUserId: u.sub });
   }
 
+  /**
+   * Line-item breakdown of an existing settlement. SUPER_ADMIN can open any;
+   * an operational admin can open only their own (enforced in the service).
+   */
+  @Get("settlements/:id/breakdown")
+  settlementBreakdown(
+    @CurrentUser() u: AuthenticatedUser,
+    @Param("id", new ParseUUIDPipe()) id: string,
+  ) {
+    return this.earnings.settlementBreakdown(id, u.sub, u.role === Role.SUPER_ADMIN);
+  }
+
   @Post("settlements/:id/respond")
   @HttpCode(HttpStatus.OK)
   respond(

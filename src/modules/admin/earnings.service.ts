@@ -272,6 +272,38 @@ export class EarningsService {
     return { items, includedCents, excludedCents };
   }
 
+  /**
+   * Reconciliation breakdown for an EXISTING settlement (by id), so a number
+   * that's already been created can be audited. A SUPER_ADMIN can open any
+   * settlement; an operational admin can only open their own. Uses the
+   * settlement's own admin / kind / period, so it always reflects what that
+   * settlement covers.
+   */
+  async settlementBreakdown(settlementId: string, requesterUserId: string, isSuper: boolean) {
+    const rows = await this.prisma.$queryRaw<
+      Array<{ admin_user_id: string; kind: string; period_start: Date; period_end: Date }>
+    >(Prisma.sql`
+      SELECT admin_user_id, kind::text AS kind, period_start, period_end
+      FROM admin_settlements WHERE id = ${settlementId}::uuid
+    `);
+    const s = rows[0];
+    if (!s) {
+      throw new NotFoundException({ message: "Settlement not found.", code: "settlement_not_found" });
+    }
+    if (!isSuper && s.admin_user_id !== requesterUserId) {
+      throw new ForbiddenException({
+        message: "You can only view your own settlements.",
+        code: "settlement_forbidden",
+      });
+    }
+    return this.breakdown(
+      s.admin_user_id,
+      s.kind === "STORAGE" ? "STORAGE" : "FULFILLMENT",
+      s.period_start,
+      s.period_end,
+    );
+  }
+
   // --- settlements ---------------------------------------------------------
 
   async createSettlement(
