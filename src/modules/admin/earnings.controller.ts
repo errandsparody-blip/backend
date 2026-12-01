@@ -29,6 +29,10 @@ const ROLE_ADMIN = "ADMIN" as Role;
 const feeSchema = z.object({
   platformBps: z.number().int().min(0).max(10_000),
   processingBps: z.number().int().min(0).max(10_000),
+  // Processing fee can be a percentage (bps off the remainder) or a flat dollar
+  // amount per settlement (e.g. a wire-transfer fee). Optional for back-compat.
+  processingMode: z.enum(["PERCENT", "FLAT"]).optional().default("PERCENT"),
+  processingFlatCents: z.number().int().min(0).max(100_000_00).optional().default(0),
 });
 type FeeInput = z.infer<typeof feeSchema>;
 

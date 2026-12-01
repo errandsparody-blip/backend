@@ -32,9 +32,18 @@ const PROCESSING_KEY = "admin_processing_fee_bps";
 const DEFAULT_PLATFORM_BPS = 600; // 6%
 const DEFAULT_PROCESSING_BPS = 0;
 
+export type ProcessingFeeMode = "PERCENT" | "FLAT";
+
 export interface FeeSettings {
   platformBps: number;
   processingBps: number;
+  /**
+   * How the processing fee is charged. PERCENT uses processingBps off the
+   * remainder; FLAT subtracts a fixed dollar amount per settlement (e.g. a
+   * wire-transfer fee, which banks bill as a flat charge, not a percentage).
+   */
+  processingMode: ProcessingFeeMode;
+  processingFlatCents: number;
 }
 
 export interface EarningsBreakdown {
@@ -63,12 +72,16 @@ export class EarningsService {
     return {
       platformBps: this.bps(p?.value, DEFAULT_PLATFORM_BPS),
       processingBps: this.bps(q?.value, DEFAULT_PROCESSING_BPS),
+      processingMode: this.mode(q?.value),
+      processingFlatCents: this.flatCents(q?.value),
     };
   }
 
   async setFeeSettings(actorId: string, input: FeeSettings): Promise<FeeSettings> {
     const platformBps = this.clampBps(input.platformBps);
     const processingBps = this.clampBps(input.processingBps);
+    const processingMode: ProcessingFeeMode = input.processingMode === "FLAT" ? "FLAT" : "PERCENT";
+    const processingFlatCents = Math.max(0, Math.round(input.processingFlatCents || 0));
     await this.prisma.configuration.upsert({
       where: { key: PLATFORM_KEY },
       create: { key: PLATFORM_KEY, value: { bps: platformBps } },
@@ -76,17 +89,17 @@ export class EarningsService {
     });
     await this.prisma.configuration.upsert({
       where: { key: PROCESSING_KEY },
-      create: { key: PROCESSING_KEY, value: { bps: processingBps } },
-      update: { value: { bps: processingBps } },
+      create: { key: PROCESSING_KEY, value: { bps: processingBps, mode: processingMode, flatCents: processingFlatCents } },
+      update: { value: { bps: processingBps, mode: processingMode, flatCents: processingFlatCents } },
     });
     await this.audit.log({
       actorId,
       action: "admin.fee_settings_set",
       resourceType: "configuration",
       resourceId: "admin_fees",
-      afterState: { platformBps, processingBps },
+      afterState: { platformBps, processingBps, processingMode, processingFlatCents },
     });
-    return { platformBps, processingBps };
+    return { platformBps, processingBps, processingMode, processingFlatCents };
   }
 
   // --- earnings computation -----------------------------------------------
@@ -110,8 +123,8 @@ export class EarningsService {
         AND o.packed_at >= ${from} AND o.packed_at < ${to}
     `);
     const gross = Number(rows[0]?.gross ?? 0);
-    const { platformBps, processingBps } = await this.getFeeSettings();
-    return this.applyFees(gross, platformBps, processingBps);
+    const settings = await this.getFeeSettings();
+    return this.applyFees(gross, settings);
   }
 
   /** Storage earnings for an admin over [from, to). Country = the admin's scope. */
@@ -146,19 +159,19 @@ export class EarningsService {
         AND le.created_at >= ${from} AND le.created_at < ${to}
     `);
     const gross = Number(rows[0]?.gross ?? 0);
-    const { processingBps } = await this.getFeeSettings();
+    const settings = await this.getFeeSettings();
     // USA: 100%, no deduction. Canada: processing fee only. No platform fee on storage.
     if (country === "US") {
       return { grossCents: gross, platformFeeCents: 0, processingFeeCents: 0, netCents: gross, platformBps: 0, processingBps: 0 };
     }
-    const processingFee = Math.round((gross * processingBps) / 10_000);
+    const processingFee = this.processingFeeFor(gross, settings);
     return {
       grossCents: gross,
       platformFeeCents: 0,
       processingFeeCents: processingFee,
       netCents: gross - processingFee,
       platformBps: 0,
-      processingBps,
+      processingBps: settings.processingMode === "FLAT" ? 0 : settings.processingBps,
     };
   }
 
@@ -185,6 +198,13 @@ export class EarningsService {
     }>;
     includedCents: number;
     excludedCents: number;
+    platformFeeCents: number;
+    processingFeeCents: number;
+    netPayableCents: number;
+    platformBps: number;
+    processingBps: number;
+    processingMode: ProcessingFeeMode;
+    processingFlatCents: number;
   }> {
     const items: Array<{
       label: string;
@@ -194,6 +214,9 @@ export class EarningsService {
       counted: boolean;
       reason: string | null;
     }> = [];
+    // Storage fee rule depends on the admin's country (Canada = processing fee
+    // only; USA = no deduction). Captured here so the net math below can see it.
+    let storageCountry = "US";
 
     if (kind === "FULFILLMENT") {
       const rows = await this.prisma.$queryRaw<
@@ -225,6 +248,7 @@ export class EarningsService {
       const country = cRows[0]?.admin_country
         ? toFulfillmentCountry(cRows[0].admin_country)
         : "US";
+      storageCountry = country;
       const rows = await this.prisma.$queryRaw<
         Array<{
           kind: string;
@@ -269,7 +293,40 @@ export class EarningsService {
 
     const includedCents = items.filter((i) => i.counted).reduce((s, i) => s + i.amountCents, 0);
     const excludedCents = items.filter((i) => !i.counted).reduce((s, i) => s + i.amountCents, 0);
-    return { items, includedCents, excludedCents };
+
+    // Apply the same fee rules the settlement itself uses, so the breakdown's
+    // "net payable" matches the Net column once this is created — no surprise
+    // where the preview shows gross but the created settlement shows less.
+    //   Fulfillment: platform fee off gross, then processing fee off remainder.
+    //   Storage:     USA = no deduction; Canada = processing fee only.
+    const settings = await this.getFeeSettings();
+    const { platformBps, processingBps, processingMode, processingFlatCents } = settings;
+    let platformFeeCents = 0;
+    let processingFeeCents = 0;
+    let processingApplies = false;
+    if (kind === "FULFILLMENT") {
+      platformFeeCents = Math.round((includedCents * platformBps) / 10_000);
+      const afterPlatform = includedCents - platformFeeCents;
+      processingFeeCents = this.processingFeeFor(afterPlatform, settings);
+      processingApplies = true;
+    } else if (storageCountry !== "US") {
+      // Canada storage: processing fee only, no platform fee.
+      processingFeeCents = this.processingFeeFor(includedCents, settings);
+      processingApplies = true;
+    }
+    const netPayableCents = includedCents - platformFeeCents - processingFeeCents;
+    return {
+      items,
+      includedCents,
+      excludedCents,
+      platformFeeCents,
+      processingFeeCents,
+      netPayableCents,
+      platformBps: kind === "FULFILLMENT" ? platformBps : 0,
+      processingBps: processingApplies && processingMode === "PERCENT" ? processingBps : 0,
+      processingMode: processingApplies ? processingMode : "PERCENT",
+      processingFlatCents: processingApplies && processingMode === "FLAT" ? processingFlatCents : 0,
+    };
   }
 
   /**
@@ -404,18 +461,30 @@ export class EarningsService {
 
   // --- helpers -------------------------------------------------------------
 
-  private applyFees(gross: number, platformBps: number, processingBps: number): EarningsBreakdown {
-    const platformFee = Math.round((gross * platformBps) / 10_000);
+  private applyFees(gross: number, s: FeeSettings): EarningsBreakdown {
+    const platformFee = Math.round((gross * s.platformBps) / 10_000);
     const afterPlatform = gross - platformFee;
-    const processingFee = Math.round((afterPlatform * processingBps) / 10_000);
+    const processingFee = this.processingFeeFor(afterPlatform, s);
     return {
       grossCents: gross,
       platformFeeCents: platformFee,
       processingFeeCents: processingFee,
       netCents: afterPlatform - processingFee,
-      platformBps,
-      processingBps,
+      platformBps: s.platformBps,
+      processingBps: s.processingMode === "FLAT" ? 0 : s.processingBps,
     };
+  }
+
+  /**
+   * The processing fee for a given base amount. FLAT subtracts a fixed dollar
+   * amount (never more than the base, so net can't go negative); PERCENT takes
+   * processingBps off the base.
+   */
+  private processingFeeFor(base: number, s: FeeSettings): number {
+    if (s.processingMode === "FLAT") {
+      return Math.min(Math.max(0, s.processingFlatCents), Math.max(0, base));
+    }
+    return Math.round((Math.max(0, base) * s.processingBps) / 10_000);
   }
 
   private bps(raw: unknown, fallback: number): number {
@@ -424,6 +493,19 @@ export class EarningsService {
       if (typeof v === "number" && v >= 0) return Math.min(10_000, Math.round(v));
     }
     return fallback;
+  }
+  private mode(raw: unknown): ProcessingFeeMode {
+    if (raw && typeof raw === "object" && "mode" in raw) {
+      return (raw as { mode?: unknown }).mode === "FLAT" ? "FLAT" : "PERCENT";
+    }
+    return "PERCENT";
+  }
+  private flatCents(raw: unknown): number {
+    if (raw && typeof raw === "object" && "flatCents" in raw) {
+      const v = (raw as { flatCents?: unknown }).flatCents;
+      if (typeof v === "number" && v >= 0) return Math.round(v);
+    }
+    return 0;
   }
   private clampBps(v: number): number {
     return Math.max(0, Math.min(10_000, Math.round(v)));

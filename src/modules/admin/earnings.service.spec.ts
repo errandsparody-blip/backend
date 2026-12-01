@@ -3,6 +3,8 @@ import { EarningsService } from "./earnings.service";
 function makeService(opts: {
   platformBps?: number;
   processingBps?: number;
+  processingMode?: "PERCENT" | "FLAT";
+  processingFlatCents?: number;
   gross?: number;
   adminCountry?: string | null;
 }) {
@@ -12,7 +14,16 @@ function makeService(opts: {
         return Promise.resolve(opts.platformBps !== undefined ? { value: { bps: opts.platformBps } } : null);
       }
       if (where.key === "admin_processing_fee_bps") {
-        return Promise.resolve(opts.processingBps !== undefined ? { value: { bps: opts.processingBps } } : null);
+        if (opts.processingBps === undefined && opts.processingMode === undefined && opts.processingFlatCents === undefined) {
+          return Promise.resolve(null);
+        }
+        return Promise.resolve({
+          value: {
+            bps: opts.processingBps ?? 0,
+            mode: opts.processingMode ?? "PERCENT",
+            flatCents: opts.processingFlatCents ?? 0,
+          },
+        });
       }
       return Promise.resolve(null);
     }),
@@ -34,7 +45,39 @@ function makeService(opts: {
 describe("EarningsService", () => {
   it("defaults to 6% platform, 0% processing", async () => {
     const s = makeService({});
-    expect(await s.getFeeSettings()).toEqual({ platformBps: 600, processingBps: 0 });
+    expect(await s.getFeeSettings()).toEqual({
+      platformBps: 600,
+      processingBps: 0,
+      processingMode: "PERCENT",
+      processingFlatCents: 0,
+    });
+  });
+
+  it("fulfillment: flat processing fee is a fixed dollar amount off the remainder", async () => {
+    // gross 10000; platform 6% = 600; remainder 9400; flat processing fee $25 = 2500; net 6900.
+    const s = makeService({
+      platformBps: 600,
+      processingMode: "FLAT",
+      processingFlatCents: 2_500,
+      gross: 10_000,
+    });
+    const b = await s.fulfillmentEarnings("a", new Date("2026-11-01"), new Date("2026-12-01"));
+    expect(b.platformFeeCents).toBe(600);
+    expect(b.processingFeeCents).toBe(2_500);
+    expect(b.netCents).toBe(6_900);
+  });
+
+  it("flat processing fee never exceeds the base (net can't go negative)", async () => {
+    // gross 1000; platform 6% = 60; remainder 940; flat fee $25 = 2500 capped to 940; net 0.
+    const s = makeService({
+      platformBps: 600,
+      processingMode: "FLAT",
+      processingFlatCents: 2_500,
+      gross: 1_000,
+    });
+    const b = await s.fulfillmentEarnings("a", new Date("2026-11-01"), new Date("2026-12-01"));
+    expect(b.processingFeeCents).toBe(940);
+    expect(b.netCents).toBe(0);
   });
 
   it("fulfillment: platform fee off gross, processing off the remainder", async () => {
