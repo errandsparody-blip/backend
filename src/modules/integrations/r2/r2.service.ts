@@ -158,14 +158,39 @@ export class R2Service implements OnApplicationBootstrap {
         `R2 CORS applied for ${this.corsOrigins.length} origin(s): ${this.corsOrigins.join(", ")}`,
       );
     } catch (err) {
-      // Don't crash on a bucket-config blip. Log noisily so Sentry +
-      // Railway log search pick it up, and let the manual `pnpm
-      // r2:cors` script remain available as the escape hatch.
-      this.logger.error(
-        { err, origins: this.corsOrigins },
-        "R2 CORS bootstrap failed — browser uploads may be blocked until this is resolved.",
+      // Best-effort. Surface the ACTUAL HTTP status + body (otherwise the
+      // reason is lost and this reads as a mysterious recurring error), and
+      // name the most common cause so it's actionable. If browser uploads
+      // already work, the bucket's CORS policy is already applied and this
+      // failed re-apply changes nothing — the escape hatches below cover the
+      // case where it isn't.
+      const detail = this.describeCorsError(err);
+      this.logger.warn(
+        {
+          ...detail,
+          origins: this.corsOrigins,
+          likelyCause:
+            detail.status === 403
+              ? "The R2 API token can't modify bucket settings. PutBucketCors needs an 'Admin Read & Write' R2 token; an 'Object Read & Write' token returns 403."
+              : "See status/body above.",
+          remedy:
+            "Uploads are only affected if the bucket has no CORS policy yet. Apply it once via the Cloudflare dashboard (R2 → bucket → Settings → CORS) or run `pnpm r2:cors`. Re-applying is idempotent.",
+        },
+        "R2 CORS bootstrap skipped (best-effort) — existing uploads are unaffected if CORS is already set.",
       );
     }
+  }
+
+  /** Pull the HTTP status + body out of our ServiceUnavailableException, or fall back to the raw error. */
+  private describeCorsError(err: unknown): { status?: number; body?: string; message: string } {
+    if (err && typeof err === "object" && "getResponse" in err && typeof (err as { getResponse: unknown }).getResponse === "function") {
+      const r = (err as { getResponse: () => unknown }).getResponse();
+      if (r && typeof r === "object") {
+        const o = r as { status?: number; body?: string; message?: string };
+        return { status: o.status, body: o.body, message: o.message ?? "R2 CORS apply failed." };
+      }
+    }
+    return { message: err instanceof Error ? err.message : String(err) };
   }
 
   /**
