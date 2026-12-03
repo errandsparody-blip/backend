@@ -267,6 +267,19 @@ describe("IntegrationOrderService.ingest (v2)", () => {
     expect(wallet.debit).not.toHaveBeenCalled();
   });
 
+  it("holds INSUFFICIENT_STOCK (not UNMAPPED_SKU) when the product maps but has no stock bucket in the order's country", async () => {
+    // The store code matches a product, but that product has no ACTIVE SKU
+    // bucket for this order's country yet (e.g. stock was received into Canada
+    // and this order ships to the USA). That's an inventory wait, not a mapping
+    // error — the admin must NOT be told to "fix the product code".
+    const mappedButNoStock = { ...PRODUCT_ROW, skus: [] as unknown[] };
+    const { svc, wallet } = makeService({ products: [mappedButNoStock] });
+    const r = await svc.ingest({ vendorId: VENDOR, apiKeyId: null, input: baseInput() });
+    expect(r.held).toBe(true);
+    expect(r.holdReason).toBe("INSUFFICIENT_STOCK");
+    expect(wallet.debit).not.toHaveBeenCalled();
+  });
+
   it("holds INSUFFICIENT_FUNDS (against the fulfillment fee) without charging", async () => {
     const { svc, wallet } = makeService({ balanceCents: 0 });
     const r = await svc.ingest({ vendorId: VENDOR, apiKeyId: null, input: baseInput() });

@@ -236,6 +236,7 @@ export class IntegrationOrderService {
       country: toFulfillmentCountry(input.recipient.country),
     });
     if (mapping.kind === "UNMAPPED") return { kind: "HELD", reason: "UNMAPPED_SKU" };
+    if (mapping.kind === "OUT_OF_STOCK") return { kind: "HELD", reason: "INSUFFICIENT_STOCK" };
     const resolved = mapping.resolved;
 
     const isVendorCarrier = input.fulfillmentMode === "VENDOR_CARRIER";
@@ -654,6 +655,7 @@ export class IntegrationOrderService {
       country: toFulfillmentCountry(input.recipient.country),
     });
     if (mapping.kind === "UNMAPPED") return { kind: "HELD", reason: "UNMAPPED_SKU" };
+    if (mapping.kind === "OUT_OF_STOCK") return { kind: "HELD", reason: "INSUFFICIENT_STOCK" };
     const resolved = mapping.resolved;
 
     // 2. Address deliverability. A hard USPS rejection parks the order rather
@@ -1013,7 +1015,11 @@ export class IntegrationOrderService {
     // default (flag), in which case all active buckets are eligible, exactly as
     // before.
     opts: { routeByCountry?: boolean; country?: "US" | "CA" } = {},
-  ): Promise<{ kind: "OK"; resolved: ResolvedLine[] } | { kind: "UNMAPPED" }> {
+  ): Promise<
+    | { kind: "OK"; resolved: ResolvedLine[] }
+    | { kind: "UNMAPPED" }
+    | { kind: "OUT_OF_STOCK" }
+  > {
     const codes = Array.from(new Set(lines.map((l) => l.sku)));
     // When routing is on, restrict the eligible stock buckets to the order's
     // country. Cast because `country` (migration 0077) may be absent from the
@@ -1052,10 +1058,17 @@ export class IntegrationOrderService {
     const resolved: ResolvedLine[] = [];
     for (const line of lines) {
       const product = byKey.get(line.sku);
-      // Unmapped if the code is unknown OR the product has no receivable SKU
-      // bucket yet (nothing has been received against it).
-      const sku = product?.skus[0];
-      if (!product || !sku) return { kind: "UNMAPPED" };
+      // Truly UNMAPPED only when the store code matches no product at all —
+      // that's the "fix the product code" case the vendor must resolve.
+      if (!product) return { kind: "UNMAPPED" };
+      // Product maps fine but has no ACTIVE stock bucket in the order's
+      // country yet (e.g. received into Canada, but this order ships to the
+      // USA and the USA PSN hasn't landed). That's an inventory wait, NOT a
+      // mapping error — report it as out-of-stock so the admin isn't told to
+      // "fix the SKU" on a product whose code is already correct. It still
+      // self-heals on the next PSN receive / stock top-up.
+      const sku = product.skus[0];
+      if (!sku) return { kind: "OUT_OF_STOCK" };
       resolved.push({
         code: product.code,
         quantity: line.quantity,
@@ -1169,15 +1182,42 @@ export class IntegrationOrderService {
   ): Promise<string[]> {
     try {
       if (reason === "INSUFFICIENT_STOCK") {
+        // Name every line whose available stock IN THIS ORDER'S COUNTRY is below
+        // what it needs. Computed directly (not via resolveLines, which bails the
+        // whole order on the first short line) so a mapped product that simply
+        // has no country bucket yet — 0 available — is still named, rather than
+        // leaving the vendor a bare "not enough stock".
         const routeByCountry = await this.configFlags.isEnabled(COUNTRY_ROUTING_CONFIG_KEY);
-        const mapping = await this.resolveLines(vendorId, input.lines, {
-          routeByCountry,
-          country: toFulfillmentCountry(input.recipient.country),
+        const country = toFulfillmentCountry(input.recipient.country);
+        const codes = Array.from(new Set(input.lines.map((l) => l.sku)));
+        const skuWhere =
+          routeByCountry
+            ? ({ status: "ACTIVE", country } as unknown as Prisma.SkuWhereInput)
+            : ({ status: "ACTIVE" } as Prisma.SkuWhereInput);
+        const products = await this.prisma.product.findMany({
+          where: {
+            vendorId,
+            status: "ACTIVE",
+            OR: [{ code: { in: codes } }, { storeSku: { in: codes } }],
+          } as unknown as Prisma.ProductWhereInput,
+          include: { skus: { where: skuWhere } },
         });
-        if (mapping.kind !== "OK") return [];
-        return mapping.resolved
-          .filter((r) => r.quantityAvailable < r.quantity)
-          .map((r) => `${r.productName} (need ${r.quantity}, ${r.quantityAvailable} in stock)`);
+        const keyed = new Map<string, (typeof products)[number]>();
+        for (const p of products) {
+          const ss = (p as unknown as { storeSku?: string | null }).storeSku;
+          if (ss) keyed.set(ss, p);
+          keyed.set(p.code, p);
+        }
+        const out: string[] = [];
+        for (const line of input.lines) {
+          const p = keyed.get(line.sku);
+          if (!p) continue; // truly unmapped — handled under UNMAPPED_SKU, not here
+          const available = p.skus.reduce((s, k) => s + (k.quantityAvailable ?? 0), 0);
+          if (available < line.quantity) {
+            out.push(`${p.name} (need ${line.quantity}, ${available} in stock)`);
+          }
+        }
+        return Array.from(new Set(out));
       }
       if (reason === "UNMAPPED_SKU") {
         const codes = Array.from(new Set(input.lines.map((l) => l.sku)));

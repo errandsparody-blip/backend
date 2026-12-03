@@ -743,6 +743,11 @@ model Sku {
   createdAt         DateTime    @default(now()) @map("created_at")
   updatedAt         DateTime    @updatedAt @map("updated_at")
 
+  // Low/out-of-stock alert dedup (0087): set when the vendor has been emailed
+  // that this SKU is at/below the low-stock threshold; cleared when it's
+  // restocked back above the threshold, so the next dip re-alerts.
+  lowStockNotifiedAt DateTime?  @map("low_stock_notified_at")
+
   movements         InventoryMovement[]
   psnLines          PsnLine[]
   orderLines        OrderLine[]
@@ -1736,6 +1741,7 @@ enum ReturnStatus {
   RESTOCKED
   DISPOSED
   DONATED
+  HELD_FOR_PICKUP
   REJECTED
   CANCELLED
 }
@@ -1954,6 +1960,11 @@ model ReturnLine {
   damagedQty          Int      @default(0) @map("damaged_qty")
   disposedQty         Int      @default(0) @map("disposed_qty")
   donatedQty          Int      @default(0) @map("donated_qty")
+  // 0088 — "Hold for pick up or shipment": units set aside for the vendor to
+  // collect later (NOT restocked to sellable inventory). pickedUpQty tracks how
+  // many of those the vendor has since collected; outstanding = held - pickedUp.
+  heldForPickupQty    Int      @default(0) @map("held_for_pickup_qty")
+  pickedUpQty         Int      @default(0) @map("picked_up_qty")
 
   notes               String?
 

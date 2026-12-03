@@ -77,7 +77,17 @@ export class StorefrontShipmentSyncService {
     if (this.consolidateEnabled && so.cart_group_id) {
       try {
         await this.consolidateSiblings(fulfillmentOrderId, so.cart_group_id, info);
-        await this.sendTrackingEmail(so, info, `storefront_tracking_group:${so.cart_group_id}`);
+        // Name every store in the combined shipment so the buyer sees all the
+        // shops whose products are on the way (client Dec task #6).
+        const nameRows = await this.prisma.$queryRaw<Array<{ name: string | null }>>(Prisma.sql`
+          SELECT COALESCE(vs.display_name, v.business_name) AS name
+          FROM storefront_orders so
+          JOIN vendors v ON v.id = so.vendor_id
+          LEFT JOIN vendor_storefronts vs ON vs.vendor_id = v.id
+          WHERE so.cart_group_id = ${so.cart_group_id}::uuid
+        `);
+        const storeNames = nameRows.map((r) => r.name?.trim()).filter((n): n is string => !!n);
+        await this.sendTrackingEmail(so, info, `storefront_tracking_group:${so.cart_group_id}`, storeNames);
         return;
       } catch (err) {
         // Consolidation is best-effort; never fail a completed label purchase.
@@ -151,10 +161,12 @@ export class StorefrontShipmentSyncService {
     so: ShippedStorefrontOrder,
     info: { trackingNumber: string; carrier: string | null },
     idempotencyKey: string,
+    storeNames?: string[],
   ): Promise<void> {
     const tpl = storefrontTrackingTemplate({
       reference: so.reference,
       storeName: so.store_name ?? so.business_name,
+      storeNames: storeNames && storeNames.length > 0 ? storeNames : undefined,
       trackingNumber: info.trackingNumber,
       carrier: info.carrier ?? "",
       buyerName: so.buyer_name,

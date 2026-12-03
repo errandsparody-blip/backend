@@ -81,6 +81,34 @@ export class AdminReturnController {
     return { processingFeeCents: await this.returns.getProcessingFeeCents() };
   }
 
+  /**
+   * Held-for-pickup tally (client Dec task #5): returned units set aside for the
+   * vendor to collect later, per product — NOT in sellable inventory. Declared
+   * before the `:id` param route so the literal path wins.
+   */
+  @Get("held-for-pickup")
+  @RequiresPage("admin.returns.read")
+  async heldForPickup(@CurrentUser() user: AuthenticatedUser) {
+    const scope = await this.adminScope.resolve(user);
+    return this.returns.heldForPickupSummary(scope.restricted ? scope : undefined);
+  }
+
+  /** Mark all outstanding held-for-pickup units of a SKU as collected by the vendor. */
+  @Post("held-for-pickup/:skuId/collected")
+  @HttpCode(HttpStatus.OK)
+  async markHeldPickedUp(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param("skuId") skuId: string,
+  ) {
+    const scope = await this.adminScope.resolve(user);
+    const cleared = await this.returns.markHeldPickedUp(
+      user.sub,
+      skuId,
+      scope.restricted ? scope : undefined,
+    );
+    return { cleared };
+  }
+
   // Declared AFTER the literal "config" route so /admin/returns/config
   // resolves to the config handler, not this param route.
   @Get(":id")

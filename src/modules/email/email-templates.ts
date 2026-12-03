@@ -275,6 +275,53 @@ export function lowBalanceTemplate(args: { businessName: string; balanceCents: n
   };
 }
 
+/**
+ * Low / out-of-stock alert (client Dec task #3). Lists the vendor's products
+ * that have hit the low-stock threshold (or zero), so they can restock before
+ * orders start holding. One digest per dip; re-sent after a restock + new dip.
+ */
+export function lowStockTemplate(args: {
+  businessName: string;
+  items: Array<{ name: string; available: number; country?: string | null; out: boolean }>;
+}): RenderedEmail {
+  const outCount = args.items.filter((i) => i.out).length;
+  const lowCount = args.items.length - outCount;
+  const headline =
+    outCount > 0 && lowCount > 0
+      ? `${outCount} out of stock, ${lowCount} running low`
+      : outCount > 0
+        ? `${outCount} product${outCount === 1 ? "" : "s"} out of stock`
+        : `${lowCount} product${lowCount === 1 ? "" : "s"} running low`;
+  const rowsHtml = args.items
+    .map((i) => {
+      const badge = i.out
+        ? `<span style="color:#B42318;font-weight:600;">Out of stock</span>`
+        : `<span style="color:#B54708;font-weight:600;">Low — ${i.available} left</span>`;
+      const ctry = i.country ? ` <span style="color:#9C9892;">(${escape(i.country)})</span>` : "";
+      return `<tr><td style="padding:6px 0;border-bottom:1px solid #EFEDE7;">${escape(i.name)}${ctry}</td><td style="padding:6px 0;border-bottom:1px solid #EFEDE7;text-align:right;">${badge}</td></tr>`;
+    })
+    .join("");
+  const rowsText = args.items
+    .map((i) => `• ${i.name}${i.country ? ` (${i.country})` : ""} — ${i.out ? "OUT OF STOCK" : `low, ${i.available} left`}`)
+    .join("\n");
+  return {
+    subject: `Inventory alert — ${headline}`,
+    html: shell({
+      eyebrow: "  Inventory alert",
+      title: headline,
+      bodyHtml:
+        `<p style="margin:0 0 12px 0;">${escape(args.businessName)}, the following product${args.items.length === 1 ? "" : "s"} ${args.items.length === 1 ? "is" : "are"} at or below your stock alert level. Send a new PSN to restock before orders start holding.</p>` +
+        `<table style="width:100%;border-collapse:collapse;font-size:14px;margin:8px 0 4px 0;">${rowsHtml}</table>`,
+      cta: { label: "Review inventory", href: `${cfg.WEB_PUBLIC_URL}/inventory` },
+    }),
+    text:
+      `Inventory alert — ${headline}\n\n` +
+      `${args.businessName}, the following are at or below your stock alert level:\n\n` +
+      `${rowsText}\n\n` +
+      `Restock: ${cfg.WEB_PUBLIC_URL}/inventory`,
+  };
+}
+
 export function depositReceiptTemplate(args: { amountCents: number; balanceAfterCents: number; reference: string }): RenderedEmail {
   const amount = `$${(args.amountCents / 100).toFixed(2)}`;
   const balance = `$${(args.balanceAfterCents / 100).toFixed(2)}`;
@@ -339,27 +386,55 @@ export function orderDeliveredTemplate(args: { orderRef: string; orderId: string
 // storefront shipment sync, so the webhook skips those to avoid double-sends.
 // ---------------------------------------------------------------------------
 
+/**
+ * Join vendor business names into a natural phrase for the customer email:
+ *   []                      → "Your order"
+ *   ["dishie"]              → "Your dishie order"
+ *   ["dishie","Sheye"]      → "Your dishie and Sheye orders"
+ *   ["dishie","Sheye","511"]→ "Your dishie, Sheye and 511 orders"
+ * The customer sees which vendor(s) the package is from, which they asked for
+ * so a buyer who ordered from several shops recognises what's arriving.
+ */
+function vendorOrderPhrase(vendorNames: string[] | undefined): { subjectNoun: string; lead: string; verb: string } {
+  const names = Array.from(new Set((vendorNames ?? []).map((n) => n.trim()).filter(Boolean)));
+  if (names.length === 0) return { subjectNoun: "order", lead: "Your order", verb: "is" };
+  const list =
+    names.length === 1
+      ? names[0]!
+      : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]!}`;
+  const plural = names.length > 1;
+  return {
+    subjectNoun: plural ? "orders" : "order",
+    lead: `Your ${list} ${plural ? "orders" : "order"}`,
+    verb: plural ? "are" : "is",
+  };
+}
+
 export function customerOrderShippedTemplate(args: {
   recipientName: string | null;
   carrier: string;
   trackingNumber: string;
+  /** Vendor business name(s) whose products are in this shipment. */
+  vendorNames?: string[];
 }): RenderedEmail {
   const hi = args.recipientName?.trim() ? `Hi ${args.recipientName.trim()},` : "Hi there,";
+  const { lead, verb } = vendorOrderPhrase(args.vendorNames);
   const carrierLine = args.carrier?.trim() ? `${args.carrier.trim()} has your package. ` : "";
   const trackUrl = `${cfg.WEB_PUBLIC_URL}/track/${encodeURIComponent(args.trackingNumber)}`;
+  const headline = `${lead} ${verb} on the way`;
   return {
-    subject: "Your order is on its way",
+    subject: headline,
     html: shell({
       eyebrow: "  Shipped",
-      title: "Your order is on its way",
+      title: headline,
       bodyHtml: `<p style="margin:0 0 12px 0;">${escape(hi)}</p>
-        <p style="margin:0 0 12px 0;">${escape(carrierLine)}Your tracking number:</p>
+        <p style="margin:0 0 12px 0;">${escape(`${lead} ${verb} on the way. `)}${escape(carrierLine)}Here are your tracking details:</p>
         <p style="margin:0 0 12px 0;font-family:'JetBrains Mono',monospace;font-size:14px;color:#0A0A0A;">${escape(args.trackingNumber)}</p>`,
       cta: { label: "Track your package", href: trackUrl },
     }),
     text:
       `${hi}\n\n` +
-      `${carrierLine}Your tracking number: ${args.trackingNumber}\n\n` +
+      `${lead} ${verb} on the way. ${carrierLine}Here are your tracking details: ${args.trackingNumber}\n\n` +
       `Track your package: ${trackUrl}`,
   };
 }
@@ -1511,18 +1586,27 @@ export function storefrontTrackingTemplate(args: {
   trackingNumber: string;
   carrier: string;
   buyerName?: string | null;
+  /** When a cart combined several stores into one shipment, all their names. */
+  storeNames?: string[];
 }): RenderedEmail {
   const hi = args.buyerName ? `Hi ${escape(args.buyerName)},` : "Hi there,";
   const carrier = escape(args.carrier || "our carrier");
   const tracking = escape(args.trackingNumber);
+  // One store → "from Store". Several (consolidated cart) → "from A, B and C".
+  const names = Array.from(new Set((args.storeNames ?? [args.storeName]).map((n) => n.trim()).filter(Boolean)));
+  const storeList =
+    names.length <= 1
+      ? names[0] ?? args.storeName
+      : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]!}`;
+  const ordersWord = names.length > 1 ? "orders" : "order";
   return {
-    subject: `Your ${args.storeName} order ${args.reference} has shipped`,
+    subject: `Your ${storeList} ${ordersWord} ${args.reference} ${names.length > 1 ? "have" : "has"} shipped`,
     html: shell({
       eyebrow: "  Order shipped",
       title: "Your order is on its way",
       bodyHtml:
         `<p style="margin:0 0 12px 0;">${hi}</p>` +
-        `<p style="margin:0 0 12px 0;">Good news — your order <strong>${escape(args.reference)}</strong> from <strong>${escape(args.storeName)}</strong> has shipped.</p>` +
+        `<p style="margin:0 0 12px 0;">Good news — your ${ordersWord} <strong>${escape(args.reference)}</strong> from <strong>${escape(storeList)}</strong> ${names.length > 1 ? "have" : "has"} shipped.</p>` +
         `<div style="margin:8px 0 16px 0;padding:16px 20px;background:#F1EFE9;border:1px solid #E2DFD7;border-radius:6px;">` +
         `<div style="font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:1.4px;text-transform:uppercase;color:#777270;margin-bottom:6px;">Tracking · ${carrier}</div>` +
         `<div style="font-family:'JetBrains Mono',monospace;font-size:18px;font-weight:600;color:#0A0A0A;">${tracking}</div></div>` +

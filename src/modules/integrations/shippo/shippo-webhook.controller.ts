@@ -366,12 +366,26 @@ export class ShippoWebhookController {
     );
     if (sf.length > 0) return;
 
+    // Name the vendor business(es) in this shipment so the customer knows which
+    // shop's order is on the way (client Dec task #6). One fulfillment order =
+    // one vendor; the array shape also supports a future consolidated multi-
+    // vendor package.
+    let vendorNames: string[] = [];
+    if (phase === "shipped") {
+      const vr = await this.prisma.$queryRaw<Array<{ business_name: string | null }>>(
+        Prisma.sql`SELECT v.business_name FROM orders o JOIN vendors v ON v.id = o.vendor_id WHERE o.id = ${order.id}::uuid LIMIT 1`,
+      );
+      const name = vr[0]?.business_name?.trim();
+      if (name) vendorNames = [name];
+    }
+
     const tpl =
       phase === "shipped"
         ? customerOrderShippedTemplate({
             recipientName: order.recipientName,
             carrier: order.carrier ?? "",
             trackingNumber: tracking,
+            vendorNames,
           })
         : customerOrderDeliveredTemplate({
             recipientName: order.recipientName,

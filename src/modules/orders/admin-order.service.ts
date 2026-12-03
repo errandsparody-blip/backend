@@ -673,8 +673,26 @@ export class AdminOrderService {
     // Empty for non-held orders — they use the real `lines` relation.
     const pendingLines = await this.buildPendingLines(order);
 
+    // Attach each line's product image so the packer can eyeball the item while
+    // scanning instead of walking back to inventory (client Dec task #1).
+    const orderLines = (order as unknown as { lines?: Array<{ productId: string }> }).lines ?? [];
+    const productIds = Array.from(new Set(orderLines.map((l) => l.productId).filter(Boolean)));
+    const imageByProduct = new Map<string, string | null>();
+    if (productIds.length > 0) {
+      const prods = await this.prisma.product.findMany({
+        where: { id: { in: productIds } },
+        select: { id: true, imageUrl: true },
+      });
+      for (const p of prods) imageByProduct.set(p.id, p.imageUrl ?? null);
+    }
+    const linesWithImages = orderLines.map((l) => ({
+      ...l,
+      imageUrl: imageByProduct.get(l.productId) ?? null,
+    }));
+
     return {
       ...order,
+      lines: linesWithImages,
       packagingLabel,
       workflowVersion,
       // Surface the hold reason explicitly (it's a column on the row, but we

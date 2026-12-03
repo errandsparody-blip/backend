@@ -412,21 +412,21 @@ export class ReturnService {
             code: "return_invalid_line",
           });
         }
-        const split = r.restockQty + r.disposeQty + r.donateQty;
+        const split = r.restockQty + r.disposeQty + r.donateQty + r.holdQty;
         if (split !== line.receivedQty) {
           throw new BadRequestException({
             message: `Instruction for line ${r.returnLineId} must account for all ${line.receivedQty} received unit(s) (got ${split}).`,
             code: "return_instruction_mismatch",
           });
         }
-        // Store the vendor's chosen split on restocked/disposed/donated.
-        // donatedQty is a new column → cast payload.
+        // Store the vendor's chosen split. donatedQty / heldForPickupQty are
+        // newer columns → cast payload around the possibly-stale client.
         await tx.returnLine.update({
           where: { id: r.returnLineId },
           data: {
             restockedQty: r.restockQty,
             disposedQty: r.disposeQty,
-            ...({ donatedQty: r.donateQty } as Record<string, unknown>),
+            ...({ donatedQty: r.donateQty, heldForPickupQty: r.holdQty } as Record<string, unknown>),
           } as unknown as Prisma.ReturnLineUpdateInput,
         });
       }
@@ -484,12 +484,14 @@ export class ReturnService {
       let totalRestocked = 0;
       let totalDonated = 0;
       let totalDisposed = 0;
+      let totalHeld = 0;
 
       for (const line of lines) {
-        const lc = line as unknown as { donatedQty?: number };
+        const lc = line as unknown as { donatedQty?: number; heldForPickupQty?: number };
         // On the legal/safety override path, dispose everything received.
         const restock = isOverride ? 0 : line.restockedQty;
         const donate = isOverride ? 0 : lc.donatedQty ?? 0;
+        const held = isOverride ? 0 : lc.heldForPickupQty ?? 0;
         const dispose = isOverride ? line.receivedQty : line.disposedQty;
 
         if (isOverride) {
@@ -498,7 +500,7 @@ export class ReturnService {
             data: {
               restockedQty: 0,
               disposedQty: line.receivedQty,
-              ...({ donatedQty: 0 } as Record<string, unknown>),
+              ...({ donatedQty: 0, heldForPickupQty: 0 } as Record<string, unknown>),
             } as unknown as Prisma.ReturnLineUpdateInput,
           });
         }
@@ -524,9 +526,13 @@ export class ReturnService {
           });
         }
 
+        // Held-for-pickup units are set aside for the vendor; they do NOT go
+        // back to sellable inventory (the count lives on the line itself and is
+        // aggregated by the held-for-pickup summary).
         totalRestocked += restock;
         totalDonated += donate;
         totalDisposed += dispose;
+        totalHeld += held;
       }
 
       // Charge the vendor: flat processing fee + any handling cost. This
@@ -564,9 +570,16 @@ export class ReturnService {
         );
       }
 
-      // Terminal status: restocked wins, else donated, else disposed.
+      // Terminal status: restocked wins, then held-for-pickup, then donated,
+      // else disposed. (A single label for a possibly-mixed disposition.)
       const next: ReturnStatus = (
-        totalRestocked > 0 ? "RESTOCKED" : totalDonated > 0 ? "DONATED" : "DISPOSED"
+        totalRestocked > 0
+          ? "RESTOCKED"
+          : totalHeld > 0
+            ? "HELD_FOR_PICKUP"
+            : totalDonated > 0
+              ? "DONATED"
+              : "DISPOSED"
       ) as ReturnStatus;
 
       const updated = await tx.return.update({
@@ -666,10 +679,17 @@ export class ReturnService {
   async adminGet(id: string) {
     const ret = await this.prisma.return.findFirst({
       where: { id },
-      include: { lines: true },
+      include: { lines: true, order: { select: { vendor: { select: { businessName: true } } } } },
     });
     if (!ret) throw new NotFoundException();
-    return ret;
+    // Flatten the vendor business name so the detail page shows the real name,
+    // not the vendor id/code (client Dec task #4).
+    return {
+      ...ret,
+      vendorName:
+        (ret.order as { vendor?: { businessName?: string | null } | null } | null)?.vendor
+          ?.businessName ?? null,
+    };
   }
 
   async adminList(input: ListReturnsInput, scope?: ScopeLike) {
@@ -690,7 +710,19 @@ export class ReturnService {
     }
     const items = await this.prisma.return.findMany({
       where,
-      include: { lines: true, order: { select: { id: true, externalReference: true, vendorId: true } } },
+      include: {
+        lines: true,
+        order: {
+          select: {
+            id: true,
+            externalReference: true,
+            vendorId: true,
+            // Pull the vendor's business name so the admin returns list can show
+            // the real vendor name, not the code (client Dec task #4).
+            vendor: { select: { businessName: true } },
+          },
+        },
+      },
       take: input.limit + 1,
       orderBy: { createdAt: "desc" },
       ...(input.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}),
@@ -700,7 +732,113 @@ export class ReturnService {
       const next = items.pop();
       nextCursor = next?.id ?? null;
     }
-    return { items, nextCursor };
+    // Surface the vendor's business name as a flat field so the admin list can
+    // show the real name instead of the vendor id/code (client Dec task #4).
+    const mapped = items.map((it) => ({
+      ...it,
+      vendorName:
+        (it.order as { vendor?: { businessName?: string | null } | null } | null)?.vendor
+          ?.businessName ?? null,
+    }));
+    return { items: mapped, nextCursor };
+  }
+
+  /**
+   * Held-for-pickup summary (client Dec task #5). Returns, per product, how many
+   * returned units are set aside awaiting the vendor to collect — i.e.
+   * SUM(held_for_pickup_qty - picked_up_qty) grouped by SKU. These are NOT in
+   * sellable inventory; they're a separate "reserved for pickup" tally.
+   * Scoped to an operational admin's assigned vendors when a scope is passed.
+   */
+  async heldForPickupSummary(scope?: ScopeLike) {
+    const scopeFilter =
+      scope?.vendorIds && scope.vendorIds.length > 0
+        ? Prisma.sql`AND r.vendor_id IN (${Prisma.join(scope.vendorIds.map((v) => Prisma.sql`${v}::uuid`))})`
+        : Prisma.sql``;
+    const rows = await this.prisma.$queryRaw<
+      Array<{
+        sku_id: string;
+        product_name: string | null;
+        variant: string | null;
+        country: string | null;
+        vendor_id: string;
+        business_name: string;
+        outstanding: number;
+      }>
+    >(Prisma.sql`
+      SELECT rl.sku_id,
+             p.name AS product_name,
+             s.variant,
+             s.country::text AS country,
+             r.vendor_id,
+             v.business_name,
+             SUM(rl.held_for_pickup_qty - rl.picked_up_qty)::int AS outstanding
+      FROM return_lines rl
+      JOIN returns r ON r.id = rl.return_id
+      JOIN vendors v ON v.id = r.vendor_id
+      LEFT JOIN skus s ON s.id = rl.sku_id
+      LEFT JOIN products p ON p.id = s.product_id
+      WHERE (rl.held_for_pickup_qty - rl.picked_up_qty) > 0
+        ${scopeFilter}
+      GROUP BY rl.sku_id, p.name, s.variant, s.country, r.vendor_id, v.business_name
+      HAVING SUM(rl.held_for_pickup_qty - rl.picked_up_qty) > 0
+      ORDER BY v.business_name, p.name
+    `);
+    const totalUnits = rows.reduce((n, r) => n + Number(r.outstanding), 0);
+    return {
+      items: rows.map((r) => ({
+        skuId: r.sku_id,
+        productName: r.product_name,
+        variant: r.variant,
+        country: r.country,
+        vendorId: r.vendor_id,
+        vendorName: r.business_name,
+        outstanding: Number(r.outstanding),
+      })),
+      totalUnits,
+    };
+  }
+
+  /**
+   * Mark every outstanding held-for-pickup unit of a SKU as collected by the
+   * vendor (sets picked_up_qty = held_for_pickup_qty on that SKU's return
+   * lines). The SKU id encodes the vendor, so an operational admin's scope is
+   * enforced via the parent return's vendor. Returns the number of units cleared.
+   */
+  async markHeldPickedUp(actorId: string, skuId: string, scope?: ScopeLike): Promise<number> {
+    const scopeFilter =
+      scope?.vendorIds && scope.vendorIds.length > 0
+        ? Prisma.sql`AND r.vendor_id IN (${Prisma.join(scope.vendorIds.map((v) => Prisma.sql`${v}::uuid`))})`
+        : Prisma.sql``;
+    const rows = await this.prisma.$queryRaw<Array<{ cleared: number }>>(Prisma.sql`
+      WITH targets AS (
+        SELECT rl.id, (rl.held_for_pickup_qty - rl.picked_up_qty) AS delta
+        FROM return_lines rl
+        JOIN returns r ON r.id = rl.return_id
+        WHERE rl.sku_id = ${skuId}
+          AND rl.picked_up_qty < rl.held_for_pickup_qty
+          ${scopeFilter}
+      ),
+      upd AS (
+        UPDATE return_lines rl
+        SET picked_up_qty = rl.held_for_pickup_qty, updated_at = now()
+        FROM targets t
+        WHERE rl.id = t.id
+        RETURNING rl.id
+      )
+      SELECT COALESCE(SUM(delta), 0)::int AS cleared FROM targets
+    `);
+    const cleared = Number(rows[0]?.cleared ?? 0);
+    if (cleared > 0) {
+      await this.audit.log({
+        actorId,
+        action: "return.held_picked_up",
+        resourceType: "sku",
+        resourceId: skuId,
+        afterState: { unitsCleared: cleared },
+      });
+    }
+    return cleared;
   }
 
   // ===========================================================================

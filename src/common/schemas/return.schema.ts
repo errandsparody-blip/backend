@@ -27,6 +27,7 @@ export const RETURN_STATUS = [
   "RESTOCKED",
   "DISPOSED",
   "DONATED",
+  "HELD_FOR_PICKUP",
   "REJECTED",
   "CANCELLED",
 ] as const;
@@ -84,6 +85,8 @@ export const instructReturnLineSchema = z.object({
   restockQty: z.number().int().nonnegative().max(10_000).default(0),
   disposeQty: z.number().int().nonnegative().max(10_000).default(0),
   donateQty: z.number().int().nonnegative().max(10_000).default(0),
+  // "Hold for pick up or shipment" — set aside for the vendor, not restocked.
+  holdQty: z.number().int().nonnegative().max(10_000).default(0),
 });
 export type InstructReturnLineInput = z.infer<typeof instructReturnLineSchema>;
 
