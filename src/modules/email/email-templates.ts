@@ -443,21 +443,19 @@ export function customerOrderDeliveredTemplate(args: {
   recipientName: string | null;
   trackingNumber: string;
 }): RenderedEmail {
+  // Client Dec task #6: the delivered email ends at the delivered confirmation —
+  // nothing after it (no "if you can't find it…" line, no tracking CTA).
+  void args.trackingNumber;
   const hi = args.recipientName?.trim() ? `Hi ${args.recipientName.trim()},` : "Hi there,";
-  const trackUrl = `${cfg.WEB_PUBLIC_URL}/track/${encodeURIComponent(args.trackingNumber)}`;
   return {
     subject: "Your order has been delivered",
     html: shell({
       eyebrow: "  Delivered",
       title: "Your order has been delivered",
       bodyHtml: `<p style="margin:0 0 12px 0;">${escape(hi)}</p>
-        <p style="margin:0 0 12px 0;">The carrier marked your package as delivered. If you can't find it, check with others at your address and around the delivery location first.</p>`,
-      cta: { label: "View tracking", href: trackUrl },
+        <p style="margin:0 0 12px 0;">Your order has been delivered.</p>`,
     }),
-    text:
-      `${hi}\n\n` +
-      `The carrier marked your package as delivered.\n\n` +
-      `View tracking: ${trackUrl}`,
+    text: `${hi}\n\nYour order has been delivered.`,
   };
 }
 

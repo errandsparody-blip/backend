@@ -44,6 +44,10 @@ export interface AdminOrderListInput {
   to?: Date | undefined;
   cursor?: string | undefined;
   limit: number;
+  /** Dec task #8 — search by order number or external reference. */
+  search?: string | undefined;
+  /** Dec task #7 — filter to a single vendor. */
+  vendorId?: string | undefined;
 }
 
 const ALLOWED_TRANSITIONS: Record<string, OrderStatus[]> = {
@@ -406,9 +410,12 @@ export class AdminOrderService {
     //   1. Explicit `status` → exact match (e.g. "show me all SHIPPED orders").
     //   2. `view=all`        → no filter, every order regardless of status.
     //   3. Default           → operator queue (ALLOCATED → PACKED).
+    // A search (Dec task #8) looks across ALL statuses — the operator wants to
+    // find an order by number wherever it is, not just within the work queue.
+    const searchTerm = input.search?.trim();
     const where: Prisma.OrderWhereInput = input.status
       ? { status: input.status }
-      : input.view === "all"
+      : input.view === "all" || searchTerm
         ? {}
         : { status: { in: ["ALLOCATED", "LABEL_PURCHASED", "PICKING", "PACKED"] } };
 
@@ -430,6 +437,31 @@ export class AdminOrderService {
       where.shipCountry = "CA";
     } else if (scope?.country === "US") {
       where.shipCountry = { not: "CA" };
+    }
+
+    // Dec task #7 — filter to a single vendor. Intersects with any operational
+    // scope so an admin can't widen past their assigned vendors.
+    if (input.vendorId) {
+      const scoped = where.vendorId;
+      if (scoped && typeof scoped === "object" && "in" in scoped && Array.isArray(scoped.in)) {
+        where.vendorId = { in: scoped.in.includes(input.vendorId) ? [input.vendorId] : [] };
+      } else {
+        where.vendorId = input.vendorId;
+      }
+    }
+
+    // Dec task #8 — search by order number ("1332" or "#1332") or the vendor's
+    // external reference (the store's own order id).
+    if (searchTerm) {
+      const s = searchTerm.replace(/^#/, "").trim();
+      const or: Prisma.OrderWhereInput[] = [
+        { externalReference: { contains: s, mode: "insensitive" } },
+      ];
+      if (/^\d+$/.test(s)) {
+        const n = Number.parseInt(s, 10);
+        if (Number.isSafeInteger(n)) or.push({ orderNumber: n });
+      }
+      where.OR = or;
     }
 
     const orders = await this.prisma.order.findMany({

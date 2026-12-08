@@ -79,6 +79,10 @@ const listSchema = z.object({
   // USA + Canada: SUPER_ADMIN-only country focus (operational admins are
   // already country-scoped, so this is ignored for them).
   country: z.enum(["US", "CA"]).optional(),
+  // Dec task #8 — search by order number (accepts "1332" or "#1332", and also
+  // matches the vendor's external reference). Dec task #7 — filter by vendor.
+  search: z.string().trim().max(120).optional(),
+  vendorId: z.string().uuid().optional(),
 });
 type ListInput = z.infer<typeof listSchema>;
 
