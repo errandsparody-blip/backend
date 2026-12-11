@@ -679,16 +679,56 @@ export class ReturnService {
   async adminGet(id: string) {
     const ret = await this.prisma.return.findFirst({
       where: { id },
-      include: { lines: true, order: { select: { vendor: { select: { businessName: true } } } } },
+      include: {
+        lines: true,
+        order: {
+          select: {
+            orderNumber: true,
+            externalReference: true,
+            vendor: { select: { businessName: true } },
+          },
+        },
+      },
     });
     if (!ret) throw new NotFoundException();
-    // Flatten the vendor business name so the detail page shows the real name,
-    // not the vendor id/code (client Dec task #4).
+
+    // Enrich each line with its product NAME (+ code/variant) so the admin
+    // processing the return can tell what each SKU is, instead of a bare SKU id
+    // (client feedback: "products being returned only showing the SKU and no
+    // product name"). Return lines store only skuId, so resolve via the SKU.
+    const skuIds = Array.from(new Set(ret.lines.map((l) => l.skuId)));
+    const skus = skuIds.length
+      ? await this.prisma.sku.findMany({
+          where: { id: { in: skuIds } },
+          select: { id: true, variant: true, product: { select: { name: true, code: true } } },
+        })
+      : [];
+    const bySku = new Map(skus.map((s) => [s.id, s]));
+    const lines = ret.lines.map((l) => {
+      const s = bySku.get(l.skuId);
+      return {
+        ...l,
+        productName: s?.product?.name ?? null,
+        productCode: s?.product?.code ?? null,
+        variant: s?.variant ?? null,
+      };
+    });
+
+    const order = ret.order as {
+      orderNumber?: number | null;
+      externalReference?: string | null;
+      vendor?: { businessName?: string | null } | null;
+    } | null;
+
+    // Flatten vendor name (Dec task #4) and the parent ORDER NUMBER (client
+    // feedback: "parent order showing a different code other than the order
+    // number"), so the detail page shows #1332 instead of a UUID/external ref.
     return {
       ...ret,
-      vendorName:
-        (ret.order as { vendor?: { businessName?: string | null } | null } | null)?.vendor
-          ?.businessName ?? null,
+      lines,
+      vendorName: order?.vendor?.businessName ?? null,
+      orderNumber: order?.orderNumber ?? null,
+      orderExternalReference: order?.externalReference ?? null,
     };
   }
 
