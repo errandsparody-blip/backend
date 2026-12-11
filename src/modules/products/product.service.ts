@@ -444,7 +444,7 @@ export class ProductService {
    * is still read-only.
    */
   async getByIdAsAdmin(id: string): Promise<
-    PublicProduct & { vendorId: string; vendorBusinessName: string }
+    PublicProduct & { vendorId: string; vendorBusinessName: string; description: string | null }
   > {
     const product = await this.prisma.product.findUnique({
       where: { id },
@@ -456,6 +456,9 @@ export class ProductService {
     const pub = this.toPublic(product, { locked: true });
     return {
       ...pub,
+      // description isn't part of the public projection but the admin edit page
+      // needs to show the current value (Dec task: edit all product details).
+      description: product.description ?? null,
       vendorId: product.vendorId,
       vendorBusinessName: product.vendor.businessName,
     };
@@ -482,6 +485,13 @@ export class ProductService {
     if (!before) throw new NotFoundException();
 
     const data: Prisma.ProductUncheckedUpdateInput = {};
+    // Core details an admin can correct on the vendor's behalf (Dec task).
+    if (patch.name !== undefined) data.name = patch.name;
+    if (patch.variant !== undefined) data.variant = patch.variant;
+    if (patch.description !== undefined) data.description = patch.description ?? null;
+    if (patch.imageUrl !== undefined) data.imageUrl = patch.imageUrl;
+    if (patch.imageUrls !== undefined)
+      (data as Record<string, unknown>).imageUrls = patch.imageUrls;
     if (patch.weightOz !== undefined) data.weightOz = patch.weightOz;
     if (patch.lengthIn !== undefined) data.lengthIn = patch.lengthIn;
     if (patch.widthIn !== undefined) data.widthIn = patch.widthIn;
@@ -537,6 +547,12 @@ export class ProductService {
  * break historical references and the photographic audit trail.
  */
 export interface AdminProductEditInput {
+  /** Core product details an admin can override on the vendor's behalf (Dec task). */
+  name?: string;
+  variant?: string;
+  description?: string | null;
+  imageUrl?: string | null;
+  imageUrls?: string[];
   weightOz?: number;
   lengthIn?: number | null;
   widthIn?: number | null;

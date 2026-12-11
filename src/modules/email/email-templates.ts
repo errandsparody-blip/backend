@@ -498,15 +498,13 @@ export function returnAuthorizedTemplate(args: {
    */
   inboundLabelUrl?: string | null;
 }): RenderedEmail {
-  // Two CTAs would clutter the shell. Prefer the label link when we
-  // have it (it's the action the vendor will take next), fall back
-  // to "Track return" otherwise.
-  const cta = args.inboundLabelUrl
-    ? { label: "Download return label", href: args.inboundLabelUrl }
-    : { label: "Track return", href: `${cfg.WEB_PUBLIC_URL}/returns` };
+  // Client correction: USA Errands does NOT provide prepaid labels and does NOT
+  // refund to the wallet, so this email no longer mentions a label to forward,
+  // inbound tracking, or a wallet refund. (trackingNumber / inboundLabelUrl stay
+  // in the signature for call-site compatibility but are intentionally unused.)
+  void args.trackingNumber;
+  void args.inboundLabelUrl;
 
-  // Always also render an inline link to the portal so the vendor
-  // can drill into the RMA detail (cancel, photos, status timeline).
   const portalLine = `<p style="margin:0 0 12px 0;color:#9C9892;font-size:13px;">Manage this RMA in the <a href="${cfg.WEB_PUBLIC_URL}/returns" style="color:#9C9892;text-decoration:underline;">vendor portal</a>.</p>`;
 
   return {
@@ -514,18 +512,16 @@ export function returnAuthorizedTemplate(args: {
     html: shell({
       eyebrow: "  Return authorised",
       title: `RMA ${args.rmaCode} is open`,
-      bodyHtml: `<p style="margin:0 0 12px 0;">A return against order <strong>${escape(args.orderRef)}</strong> is now authorised. Forward the prepaid shipping label below to your customer so they can drop the box at any carrier location.</p>
-        ${args.trackingNumber ? `<p style="margin:0 0 12px 0;">Inbound tracking: <span style="font-family:'JetBrains Mono',monospace;">${escape(args.trackingNumber)}</span></p>` : ""}
-        <p style="margin:0 0 12px 0;">When the package arrives at our warehouse we'll inspect and refund the agreed amount to your wallet.</p>
+      bodyHtml: `<p style="margin:0 0 12px 0;">A return against order <strong>${escape(args.orderRef)}</strong> is now authorised.</p>
+        <p style="margin:0 0 12px 0;">When the package arrives at our warehouse we'll inspect and process as instructed by you.</p>
         ${portalLine}`,
-      cta,
+      cta: { label: "View in portal", href: `${cfg.WEB_PUBLIC_URL}/returns` },
     }),
     text:
       `Return ${args.rmaCode} authorised\n\n` +
-      `A return against order ${args.orderRef} is now authorised. Forward the prepaid label to your customer:\n` +
-      (args.inboundLabelUrl ? `Label: ${args.inboundLabelUrl}\n` : "(label will be attached shortly — check the portal)\n") +
-      (args.trackingNumber ? `Inbound tracking: ${args.trackingNumber}\n` : "") +
-      `\nManage in portal: ${cfg.WEB_PUBLIC_URL}/returns`,
+      `A return against order ${args.orderRef} is now authorised.\n\n` +
+      `When the package arrives at our warehouse we'll inspect and process as instructed by you.\n\n` +
+      `Manage in portal: ${cfg.WEB_PUBLIC_URL}/returns`,
   };
 }
 

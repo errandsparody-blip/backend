@@ -106,6 +106,14 @@ export type UpdateProductInput = z.infer<typeof updateProductSchema>;
  */
 export const adminEditProductSchema = z
   .object({
+    // Core product details — an admin can correct any of these on a vendor's
+    // behalf (client Dec task: "edit every section of product details — name,
+    // picture etc"). Vendors still can't self-edit; this is the admin override.
+    name: z.string().min(2).max(120).optional(),
+    variant: z.string().min(1).max(40).optional(),
+    description: z.string().max(5000).nullish(),
+    imageUrl: imageUrlOptional,
+    imageUrls: z.array(z.string().url().max(2048)).max(12).optional(),
     hsCode: z.string().min(4).max(12).optional(),
     countryOfOrigin: isoCountrySchema.optional(),
     declaredValueCents: z
@@ -128,6 +136,11 @@ export const adminEditProductSchema = z
   // any edit is a no-op that just clutters the audit log.
   .refine(
     (v) =>
+      v.name !== undefined ||
+      v.variant !== undefined ||
+      v.description !== undefined ||
+      v.imageUrl !== undefined ||
+      v.imageUrls !== undefined ||
       v.weightOz !== undefined ||
       v.lengthIn !== undefined ||
       v.widthIn !== undefined ||

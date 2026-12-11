@@ -1,7 +1,7 @@
 /**
  * Low / out-of-stock vendor alert sweep (client Dec task #3).
  *
- * Once a day, finds each vendor's products whose available stock has fallen to
+ * Once a week, finds each vendor's products whose available stock has fallen to
  * or below the low-stock threshold (or hit zero) and emails them a digest so
  * they can send a PSN to restock before orders start holding.
  *
@@ -42,8 +42,8 @@ export class LowStockSweepJob {
     private readonly notifications: NotificationService,
   ) {}
 
-  /** Once a day at 13:00 UTC. */
-  @Cron("0 13 * * *", { name: "low-stock-sweep", timeZone: "UTC" })
+  /** Once a week — Mondays at 13:00 UTC (client asked for a weekly notice, not daily). */
+  @Cron("0 13 * * 1", { name: "low-stock-sweep", timeZone: "UTC" })
   async run(): Promise<void> {
     const threshold = await this.threshold();
 

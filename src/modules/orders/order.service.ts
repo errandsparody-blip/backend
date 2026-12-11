@@ -1102,6 +1102,36 @@ export class OrderService {
   // READS
   // ===========================================================================
 
+  /**
+   * Order counts by status + total for the vendor's Overview (client Dec task):
+   * "total processed order so far and those in different stages", with an
+   * optional date window. One grouped query, scoped to the vendor.
+   */
+  async statusCountsForVendor(
+    vendorId: string,
+    input: { from?: Date; to?: Date },
+  ): Promise<{ byStatus: Record<string, number>; total: number }> {
+    const where: Prisma.OrderWhereInput = { vendorId };
+    if (input.from || input.to) {
+      where.createdAt = {
+        ...(input.from ? { gte: input.from } : {}),
+        ...(input.to ? { lte: input.to } : {}),
+      };
+    }
+    const groups = await this.prisma.order.groupBy({
+      by: ["status"],
+      where,
+      _count: { _all: true },
+    });
+    const byStatus: Record<string, number> = {};
+    let total = 0;
+    for (const g of groups) {
+      byStatus[g.status as string] = g._count._all;
+      total += g._count._all;
+    }
+    return { byStatus, total };
+  }
+
   async list(
     vendorId: string,
     input: ListOrdersInput,

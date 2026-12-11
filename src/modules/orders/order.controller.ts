@@ -70,6 +70,13 @@ import {
 } from "./order-import.service";
 import { OrderService } from "./order.service";
 
+// Vendor Overview order-stats filter (client Dec task): optional date window.
+const orderStatusCountsSchema = z.object({
+  from: z.coerce.date().optional(),
+  to: z.coerce.date().optional(),
+});
+type OrderStatusCountsInput = z.infer<typeof orderStatusCountsSchema>;
+
 @Controller({ path: "orders", version: "1" })
 @Roles(Role.VENDOR, Role.VENDOR_SUB_USER)
 @UseGuards(TenantGuard)
@@ -283,6 +290,18 @@ export class OrderController {
     @Query(new ZodValidationPipe(listOrdersSchema)) q: ListOrdersInput,
   ) {
     return this.orders.list(user.vendorId!, q);
+  }
+
+  /**
+   * Order counts by status + total for the vendor Overview, with an optional
+   * date window (client Dec task). Declared before the `:id` param route.
+   */
+  @Get("status-counts")
+  statusCounts(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query(new ZodValidationPipe(orderStatusCountsSchema)) q: OrderStatusCountsInput,
+  ) {
+    return this.orders.statusCountsForVendor(user.vendorId!, q);
   }
 
   @Get(":id")
