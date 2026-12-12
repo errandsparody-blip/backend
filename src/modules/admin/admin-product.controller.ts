@@ -26,9 +26,12 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  NotFoundException,
   Param,
   ParseUUIDPipe,
   Patch,
+  Post,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import { Role } from "@prisma/client";
 import { Throttle } from "@nestjs/throttler";
@@ -44,7 +47,41 @@ import {
   type AdminEditProductInput,
 } from "../../common/schemas/product.schema";
 import { AuditService } from "../audit/audit.service";
+import { R2Service } from "../integrations/r2/r2.service";
 import { ProductService } from "../products/product.service";
+
+// Admin product-image upload. Mirrors the vendor-side presign in
+// ProductController, but scopes the R2 key under the product's owning
+// vendor (not the acting admin). 10 MB cap; same MIME whitelist and
+// filename hygiene as the vendor path.
+const ADMIN_PRODUCT_IMAGE_ALLOWED_MIME = [
+  "image/jpeg",
+  "image/png",
+  "image/gif",
+  "image/webp",
+  "image/heic",
+] as const;
+const ADMIN_PRODUCT_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+const presignAdminProductImageSchema = z.object({
+  filename: z
+    .string()
+    .trim()
+    .min(1, "Filename required.")
+    .max(200, "Filename too long.")
+    .regex(/^[^\\/<>:"|?*]+$/, "Filename contains invalid characters."),
+  contentType: z.enum(ADMIN_PRODUCT_IMAGE_ALLOWED_MIME),
+  contentLengthBytes: z
+    .number()
+    .int()
+    .positive()
+    .max(
+      ADMIN_PRODUCT_IMAGE_MAX_BYTES,
+      `File too large — max ${ADMIN_PRODUCT_IMAGE_MAX_BYTES / (1024 * 1024)} MB.`,
+    ),
+});
+type PresignAdminProductImageInput = z.infer<
+  typeof presignAdminProductImageSchema
+>;
 
 // Fulfillment v2 shipping-cost proxy. Decimal at
 // the DB layer, but the wire contract accepts a JSON number for
@@ -72,6 +109,9 @@ export class AdminProductController {
     // free of admin-only concerns.
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    // R2Module is @Global, so R2Service injects without importing the
+    // module. Used by the admin product-image presign route below.
+    private readonly r2: R2Service,
   ) {}
 
   @Roles(Role.FINANCE_ADMIN, Role.SUPER_ADMIN)
@@ -90,6 +130,49 @@ export class AdminProductController {
     @CurrentUser() actor: AuthenticatedUser,
   ) {
     return this.products.editAsAdmin(actor.sub, id, body);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Admin product-image upload (presign).
+  //
+  // The client asked for a real picture upload in the admin editor —
+  // not just a URL paste. Super admin presigns an R2 PUT here, the
+  // browser PUTs the file straight to R2, then saves the returned
+  // publicUrl via PATCH :id (imageUrl). The key is scoped under the
+  // product's OWNING vendor so admin-uploaded images group with that
+  // vendor's catalogue, same as the vendor self-service path.
+  // ---------------------------------------------------------------------------
+  @Roles(Role.SUPER_ADMIN)
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  @Post(":id/image/presign")
+  @HttpCode(HttpStatus.OK)
+  async presignImageUpload(
+    @Param("id", new ParseUUIDPipe()) id: string,
+    @Body(new ZodValidationPipe(presignAdminProductImageSchema))
+    body: PresignAdminProductImageInput,
+  ) {
+    const product = (await this.prisma.product.findUnique({
+      where: { id },
+      select: { id: true, vendorId: true },
+    })) as { id: string; vendorId: string } | null;
+    if (!product) {
+      throw new NotFoundException(`Product ${id} not found`);
+    }
+    if (!this.r2.isConfigured()) {
+      throw new ServiceUnavailableException({
+        message: "Image uploads are not configured for this environment.",
+        code: "r2_not_configured",
+      });
+    }
+    const key = this.r2.generateKey(
+      `products/${product.vendorId}`,
+      body.filename,
+    );
+    return this.r2.presignPut({
+      key,
+      contentType: body.contentType,
+      contentLengthBytes: body.contentLengthBytes,
+    });
   }
 
   // ---------------------------------------------------------------------------
