@@ -18,6 +18,7 @@ import { StorefrontOrderService } from "./storefront-order.service";
 import { StorefrontPublicController } from "./storefront-public.controller";
 import { StorefrontPublicService } from "./storefront-public.service";
 import { StorefrontReturnService } from "./storefront-return.service";
+import { ShippingMarkupService } from "./shipping-markup.service";
 import { StorefrontTaxService } from "./storefront-tax.service";
 import { StorefrontWebhookController } from "./storefront-webhook.controller";
 import { StorefrontService } from "./storefront.service";
@@ -44,6 +45,7 @@ import { VendorDomainService } from "./vendor-domain.service";
     StorefrontOrderService,
     StorefrontReturnService,
     StorefrontTaxService,
+    ShippingMarkupService,
     VendorDomainService,
     AddressAutocompleteService,
   ],

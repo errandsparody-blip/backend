@@ -44,6 +44,7 @@ import { assertEmailDeliverable } from "../shopper/email-deliverability.util";
 import type { PaymentProcessor, ProcessorKey } from "../payments/payment-processor.interface";
 import { PaymentProcessorRegistry } from "../payments/payment-processor.registry";
 import { bucketRates, type BuyerShippingOption } from "./shipping-options";
+import { ShippingMarkupService } from "./shipping-markup.service";
 import { StorefrontPublicService } from "./storefront-public.service";
 import { StorefrontTaxService } from "./storefront-tax.service";
 
@@ -113,6 +114,7 @@ export class StorefrontCheckoutService {
     private readonly publicStore: StorefrontPublicService,
     private readonly discounts: DiscountService,
     private readonly tax: StorefrontTaxService,
+    private readonly shippingMarkup: ShippingMarkupService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -874,7 +876,14 @@ export class StorefrontCheckoutService {
         code: "no_shipping_options",
       });
     }
-    return options;
+    // Apply the super-admin per-country markup to each buyer-facing option, so
+    // the shipping fee the shopper sees + pays already includes it. No-op when
+    // the destination country's markup is 0% + $0.
+    const markup = await this.shippingMarkup.getMarkup();
+    return options.map((o) => ({
+      ...o,
+      costCents: this.shippingMarkup.applyTo(o.costCents, addr.country, markup),
+    }));
   }
 
   private async activePayout(

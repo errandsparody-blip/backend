@@ -2147,6 +2147,11 @@ model StorefrontOrder {
   payoutTransferId    String?   @map("payout_transfer_id")
   payoutReleaseAt     DateTime? @map("payout_release_at")
 
+  // Payment-processor service fee (Flutterwave app_fee) captured from the
+  // charge webhook (Migration 0089). For a multi-vendor cart this is the
+  // single charge-level fee recorded on each sub-order; NULL for legacy orders.
+  processorFeeCents   Int?      @map("processor_fee_cents")
+
   createdAt           DateTime @default(now()) @map("created_at")
   updatedAt           DateTime @updatedAt @map("updated_at")
 

@@ -109,6 +109,9 @@ export interface ParsedPaymentEvent {
   paymentRef: string | null;
   amountCents: number | null;
   currency: string | null;
+  /** Processor service fee for this charge (Flutterwave `app_fee`), in cents.
+   *  Null when the rail doesn't report it. */
+  processorFeeCents?: number | null;
 }
 
 export abstract class PaymentProcessor {

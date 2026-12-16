@@ -359,6 +359,7 @@ export class FlutterwaveProcessor extends PaymentProcessor {
         id?: number | string;
         status?: string;
         amount?: number;
+        app_fee?: number;
         currency?: string;
         meta?: { reference?: string };
       };
@@ -370,6 +371,8 @@ export class FlutterwaveProcessor extends PaymentProcessor {
         paymentRef: event.data.id != null ? String(event.data.id) : null,
         amountCents: typeof event.data.amount === "number" ? Math.round(event.data.amount * 100) : null,
         currency: event.data.currency ?? null,
+        processorFeeCents:
+          typeof event.data.app_fee === "number" ? Math.round(event.data.app_fee * 100) : null,
       };
     }
     return { type: "other", reference: null, paymentRef: null, amountCents: null, currency: null };
@@ -391,6 +394,7 @@ export class FlutterwaveProcessor extends PaymentProcessor {
       id?: number | string;
       status?: string;
       amount?: number;
+      app_fee?: number;
       currency?: string;
       tx_ref?: string;
       meta?: { reference?: string };
@@ -414,6 +418,8 @@ export class FlutterwaveProcessor extends PaymentProcessor {
         paymentRef: data.id != null ? String(data.id) : null,
         amountCents: typeof data.amount === "number" ? Math.round(data.amount * 100) : null,
         currency: data.currency ?? null,
+        processorFeeCents:
+          typeof data.app_fee === "number" ? Math.round(data.app_fee * 100) : null,
       };
     }
     return { type: "other", reference: null, paymentRef: null, amountCents: null, currency: null };

@@ -56,6 +56,20 @@ export class AdminStorefrontOrderController {
     return this.orders.adminList({ status: status?.trim() || undefined });
   }
 
+  /**
+   * Per-customer-order remittance breakdown: each paid order (a multi-vendor
+   * cart grouped into one) with the per-vendor product payout, the platform fee
+   * we keep, the payout status, and the Flutterwave service fee for the charge.
+   * Lets finance confirm how each vendor is paid + what Flutterwave took before
+   * going live (client Dec-2 task #B).
+   */
+  @Get("remittance")
+  @Roles(Role.SUPER_ADMIN, Role.FINANCE_ADMIN)
+  remittance(@Query("limit") limit?: string) {
+    const n = Number.parseInt(limit ?? "", 10);
+    return this.orders.remittanceGroups(Number.isFinite(n) ? n : 50);
+  }
+
   /** Unified-cart sub-orders whose vendor payout failed — for admin follow-up. */
   @Get("payouts/failed")
   failedPayouts() {

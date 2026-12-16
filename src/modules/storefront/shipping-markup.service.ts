@@ -1,0 +1,100 @@
+/**
+ * ShippingMarkupService — super-admin markup on marketplace & storefront
+ * shipping fees (client Dec-2 task #C).
+ *
+ * The carrier rate we get back from Shippo is our cost. On top of it the
+ * business can add a per-country markup: a percentage uplift and/or a flat
+ * add-on, set separately for USA and Canada. Applied to every buyer-facing
+ * shipping option at quote time, so what the shopper pays already includes the
+ * markup. OFF by default (0% + $0 ⇒ no change), so the feature is inert until a
+ * super admin sets a value.
+ *
+ * Stored in the generic `configuration` key/value store (no migration) under
+ * `storefront_shipping_markup`, shaped:
+ *   { "US": { pctBps: 1500, flatCents: 200 }, "CA": { pctBps: 2000, flatCents: 500 } }
+ * pctBps is basis points (1500 = 15%). Markup = round(cost * pctBps/10000) + flatCents.
+ */
+import { Injectable, Logger } from "@nestjs/common";
+
+import { PrismaService } from "../../common/prisma.service";
+
+const SHIPPING_MARKUP_KEY = "storefront_shipping_markup";
+
+export type MarkupCountry = "US" | "CA";
+
+export interface CountryMarkup {
+  pctBps: number;
+  flatCents: number;
+}
+
+export type ShippingMarkupMap = Record<MarkupCountry, CountryMarkup>;
+
+const ZERO: CountryMarkup = { pctBps: 0, flatCents: 0 };
+
+function normaliseCountry(country?: string | null): MarkupCountry {
+  return (country ?? "US").toUpperCase() === "CA" ? "CA" : "US";
+}
+
+@Injectable()
+export class ShippingMarkupService {
+  private readonly logger = new Logger(ShippingMarkupService.name);
+
+  constructor(private readonly prisma: PrismaService) {}
+
+  /** Current markup map (both countries always present; missing ⇒ zero). */
+  async getMarkup(): Promise<ShippingMarkupMap> {
+    try {
+      const row = await this.prisma.configuration.findUnique({
+        where: { key: SHIPPING_MARKUP_KEY },
+      });
+      const raw = (row?.value ?? {}) as Partial<Record<string, Partial<CountryMarkup>>>;
+      return {
+        US: this.coerce(raw.US),
+        CA: this.coerce(raw.CA),
+      };
+    } catch (err) {
+      this.logger.error({ err: `${err}` }, "shipping_markup.load_failed");
+      return { US: { ...ZERO }, CA: { ...ZERO } };
+    }
+  }
+
+  /** Replace the markup map (super-admin). Values are clamped to sane bounds. */
+  async setMarkup(actorId: string, map: ShippingMarkupMap): Promise<ShippingMarkupMap> {
+    const clean: ShippingMarkupMap = {
+      US: this.coerce(map.US),
+      CA: this.coerce(map.CA),
+    };
+    await this.prisma.configuration.upsert({
+      where: { key: SHIPPING_MARKUP_KEY },
+      create: {
+        key: SHIPPING_MARKUP_KEY,
+        value: clean,
+        description: "Per-country markup on marketplace/storefront shipping fees.",
+        updatedBy: actorId,
+      },
+      update: { value: clean, updatedBy: actorId },
+    });
+    return clean;
+  }
+
+  /**
+   * Apply the destination country's markup to a carrier cost (in cents).
+   * Pure given a pre-loaded map, so a caller that marks several options uses
+   * one map load. Rounds the percentage part; never returns below the cost.
+   */
+  applyTo(costCents: number, country: string | null | undefined, map: ShippingMarkupMap): number {
+    const m = map[normaliseCountry(country)];
+    if (!m || (m.pctBps === 0 && m.flatCents === 0)) return costCents;
+    const pctPart = Math.round((costCents * m.pctBps) / 10_000);
+    return costCents + pctPart + m.flatCents;
+  }
+
+  private coerce(c?: Partial<CountryMarkup>): CountryMarkup {
+    const pctBps = Math.min(Math.max(Math.round(Number(c?.pctBps ?? 0)), 0), 20_000); // ≤200%
+    const flatCents = Math.min(Math.max(Math.round(Number(c?.flatCents ?? 0)), 0), 1_000_000); // ≤$10k
+    return {
+      pctBps: Number.isFinite(pctBps) ? pctBps : 0,
+      flatCents: Number.isFinite(flatCents) ? flatCents : 0,
+    };
+  }
+}

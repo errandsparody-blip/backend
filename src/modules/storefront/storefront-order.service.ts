@@ -304,7 +304,9 @@ export class StorefrontOrderService {
     const updated = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
       UPDATE storefront_orders
       SET status = 'PAID', paid_at = now(),
-          payment_ref = COALESCE(payment_ref, ${event.paymentRef}), updated_at = now()
+          payment_ref = COALESCE(payment_ref, ${event.paymentRef}),
+          processor_fee_cents = COALESCE(${event.processorFeeCents ?? null}, processor_fee_cents),
+          updated_at = now()
       WHERE id = ${order.id}::uuid AND status = 'PENDING_PAYMENT'
       RETURNING id
     `);
@@ -424,7 +426,9 @@ export class StorefrontOrderService {
       const flipped = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
         UPDATE storefront_orders
         SET status = 'PAID', paid_at = now(),
-            payment_ref = COALESCE(payment_ref, ${event.paymentRef}), updated_at = now()
+            payment_ref = COALESCE(payment_ref, ${event.paymentRef}),
+            processor_fee_cents = COALESCE(${event.processorFeeCents ?? null}, processor_fee_cents),
+            updated_at = now()
         WHERE id = ${o.id}::uuid AND status = 'PENDING_PAYMENT'
         RETURNING id
       `);
@@ -481,6 +485,110 @@ export class StorefrontOrderService {
 
     this.logger.log({ cartGroupId, subOrders: subs.length }, "storefront.cart.paid_distributed");
     return { handled: true, reference: `CART-${cartGroupId}` };
+  }
+
+  /**
+   * Super-admin remittance view (client Dec-2 task #B): recent paid
+   * marketplace/storefront orders, grouped by the customer's cart so a
+   * multi-vendor order reads as ONE payment with a per-vendor split. For each
+   * vendor leg we surface the product payout (their share), the platform fee we
+   * keep (shipping + fulfillment + tax), the payout status, and — once per
+   * charge — the Flutterwave service fee captured from the webhook.
+   */
+  async remittanceGroups(limit = 50): Promise<
+    Array<{
+      groupKey: string;
+      reference: string;
+      buyerName: string | null;
+      buyerEmail: string;
+      createdAt: Date;
+      paidAt: Date | null;
+      currency: string;
+      buyerPaidCents: number;
+      processorFeeCents: number | null;
+      vendors: Array<{
+        reference: string;
+        vendorName: string;
+        productPayoutCents: number;
+        platformFeeCents: number;
+        payoutStatus: string;
+        status: string;
+      }>;
+    }>
+  > {
+    const capped = Math.min(Math.max(limit, 1), 200);
+    const rows = await this.prisma.$queryRaw<
+      Array<{
+        id: string;
+        reference: string;
+        cart_group_id: string | null;
+        buyer_name: string | null;
+        buyer_email: string;
+        created_at: Date;
+        paid_at: Date | null;
+        currency: string;
+        total_cents: number;
+        product_subtotal_cents: number;
+        discount_cents: number;
+        platform_fee_cents: number;
+        processor_fee_cents: number | null;
+        payout_status: string;
+        status: string;
+        vendor_name: string;
+      }>
+    >(Prisma.sql`
+      SELECT so.id, so.reference, so.cart_group_id, so.buyer_name, so.buyer_email,
+             so.created_at, so.paid_at, so.currency, so.total_cents,
+             so.product_subtotal_cents, so.discount_cents, so.platform_fee_cents,
+             so.processor_fee_cents, so.payout_status, so.status,
+             v.business_name AS vendor_name
+      FROM storefront_orders so
+      JOIN vendors v ON v.id = so.vendor_id
+      WHERE so.status <> 'PENDING_PAYMENT'
+      ORDER BY so.paid_at DESC NULLS LAST, so.created_at DESC
+      LIMIT ${capped}
+    `);
+
+    const groups = new Map<string, (typeof rows)[number][]>();
+    const order: string[] = [];
+    for (const r of rows) {
+      const key = r.cart_group_id ?? r.id;
+      if (!groups.has(key)) {
+        groups.set(key, []);
+        order.push(key);
+      }
+      groups.get(key)!.push(r);
+    }
+
+    return order.map((key) => {
+      const legs = groups.get(key)!;
+      const first = legs[0]!;
+      const isCart = !!first.cart_group_id && legs.length > 1;
+      // Charge-level Flutterwave fee: the whole cart is one charge, so the fee
+      // is stored identically on each leg — take the first non-null.
+      const processorFeeCents =
+        legs.map((l) => l.processor_fee_cents).find((f) => f != null) ?? null;
+      return {
+        groupKey: key,
+        reference: isCart ? `CART-${first.cart_group_id}` : first.reference,
+        buyerName: first.buyer_name,
+        buyerEmail: first.buyer_email,
+        createdAt: first.created_at,
+        paidAt: first.paid_at,
+        currency: first.currency,
+        buyerPaidCents: legs.reduce((s, l) => s + l.total_cents, 0),
+        processorFeeCents,
+        vendors: legs.map((l) => ({
+          reference: l.reference,
+          vendorName: l.vendor_name,
+          // Vendor's share = the discounted product amount (never shipping/fee).
+          productPayoutCents: Math.max(0, l.product_subtotal_cents - l.discount_cents),
+          platformFeeCents: l.platform_fee_cents,
+          payoutStatus: l.payout_status,
+          status: l.status,
+        })),
+      };
+    });
   }
 
   /**
