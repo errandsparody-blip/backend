@@ -15,6 +15,7 @@
  * pctBps is basis points (1500 = 15%). Markup = round(cost * pctBps/10000) + flatCents.
  */
 import { Injectable, Logger } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
 
 import { PrismaService } from "../../common/prisma.service";
 
@@ -64,15 +65,18 @@ export class ShippingMarkupService {
       US: this.coerce(map.US),
       CA: this.coerce(map.CA),
     };
+    // Prisma's JSON input type wants an index signature; our typed map doesn't
+    // have one, so widen it to the Prisma JSON input shape for the write.
+    const value = clean as unknown as Prisma.InputJsonValue;
     await this.prisma.configuration.upsert({
       where: { key: SHIPPING_MARKUP_KEY },
       create: {
         key: SHIPPING_MARKUP_KEY,
-        value: clean,
+        value,
         description: "Per-country markup on marketplace/storefront shipping fees.",
         updatedBy: actorId,
       },
-      update: { value: clean, updatedBy: actorId },
+      update: { value, updatedBy: actorId },
     });
     return clean;
   }

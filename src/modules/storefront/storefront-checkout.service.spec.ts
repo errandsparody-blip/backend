@@ -97,6 +97,14 @@ function makeDeps(opts: { rates: unknown[]; twoSpeeds?: boolean }) {
     redeem: jest.fn().mockResolvedValue(undefined),
   };
   const tax = { taxFor: jest.fn().mockResolvedValue(0) };
+  // Zero markup: getMarkup returns 0/0 and applyTo passes the cost through.
+  const shippingMarkup = {
+    getMarkup: jest.fn().mockResolvedValue({
+      US: { pctBps: 0, flatCents: 0 },
+      CA: { pctBps: 0, flatCents: 0 },
+    }),
+    applyTo: jest.fn((cents: number) => cents),
+  };
   const service = new StorefrontCheckoutService(
     prisma as never,
     shippo as never,
@@ -104,6 +112,7 @@ function makeDeps(opts: { rates: unknown[]; twoSpeeds?: boolean }) {
     publicStore as never,
     discounts as never,
     tax as never,
+    shippingMarkup as never,
   );
   return { service, createCheckout, createPlatformCheckout, executed, prisma, discounts, tax, shippo };
 }
@@ -122,6 +131,7 @@ describe("StorefrontCheckoutService.quote", () => {
     const q = await service.quote("acme", {
       items: [{ productId: PRODUCT, quantity: 2 }],
       shipAddress: ADDR,
+      stockCountry: "US",
     });
     expect(q.productSubtotalCents).toBe(5000);
     expect(q.shippingOptions.map((o) => o.speed)).toEqual(["STANDARD", "EXPRESS"]);
@@ -134,6 +144,7 @@ describe("StorefrontCheckoutService.quoteCrossVendor", () => {
     const { service, shippo } = makeDeps({ rates: TWO });
     const q = await service.quoteCrossVendor({
       shipAddress: ADDR,
+      stockCountry: "US",
       groups: [
         { slug: "acme", items: [{ productId: PRODUCT, quantity: 1 }] },
         { slug: "beta", items: [{ productId: PRODUCT, quantity: 2 }] },
@@ -151,6 +162,7 @@ describe("StorefrontCheckoutService.createCrossVendorOrder", () => {
   const shared = {
     shipAddress: ADDR,
     buyerEmail: "buyer@gmail.com",
+    stockCountry: "US" as const,
     // One delivery speed for the whole cart.
     shippingSpeed: "STANDARD" as const,
     groups: [
@@ -215,6 +227,7 @@ describe("StorefrontCheckoutService.sweepAbandonedReservations", () => {
       {} as never,
       {} as never,
       {} as never,
+      {} as never,
     );
     return { service, skuUpdates };
   }
@@ -250,6 +263,7 @@ describe("StorefrontCheckoutService.createOrder", () => {
         buyerEmail: "buyer@gmail.com",
         shippingSpeed: "EXPRESS",
         processor: "STRIPE",
+        stockCountry: "US",
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
   });
@@ -262,6 +276,7 @@ describe("StorefrontCheckoutService.createOrder", () => {
       buyerEmail: "buyer@gmail.com",
       shippingSpeed: "STANDARD",
       processor: "STRIPE",
+      stockCountry: "US",
     });
     expect(res.reference).toBe("SF-000001");
     // Single-store orders now also collect to the PLATFORM (money held), so the
