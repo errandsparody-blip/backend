@@ -35,6 +35,7 @@ import type {
   CrossVendorCheckoutInput,
   CrossVendorQuoteInput,
   QuoteInput,
+  StockCountry,
   StorefrontShipAddress,
 } from "../../common/schemas/storefront-checkout.schema";
 import { DiscountService } from "../discounts/discount.service";
@@ -77,6 +78,8 @@ interface CheckoutItem {
   widthIn: number | null;
   heightIn: number | null;
   available: number;
+  /** Warehouse country this item's stock was loaded + reserved from. */
+  country: StockCountry;
 }
 
 /** One SKU slice of a reserved line — persisted so the webhook can build the
@@ -123,7 +126,7 @@ export class StorefrontCheckoutService {
 
   async quote(slug: string, input: QuoteInput): Promise<CheckoutQuote> {
     const store = await this.publicStore.resolveBySlug(slug);
-    const items = await this.loadItems(store.vendorId, input.items);
+    const items = await this.loadItems(store.vendorId, input.items, input.stockCountry);
     const productSubtotalCents = items.reduce((s, i) => s + i.unitRetailCents * i.qty, 0);
     const options = await this.shippingOptions(items, productSubtotalCents, input.shipAddress);
     const taxCents = await this.tax.taxFor(input.shipAddress.state, productSubtotalCents);
@@ -152,7 +155,7 @@ export class StorefrontCheckoutService {
     // Email is mandatory + must be genuinely deliverable (order updates go here).
     await assertEmailDeliverable(input.buyerEmail, this.logger);
 
-    const items = await this.loadItems(store.vendorId, input.items);
+    const items = await this.loadItems(store.vendorId, input.items, input.stockCountry);
     const productSubtotalCents = items.reduce((s, i) => s + i.unitRetailCents * i.qty, 0);
 
     // Re-price shipping server-side; never trust a client-supplied amount.
@@ -397,7 +400,7 @@ export class StorefrontCheckoutService {
     let fulfillmentFeeCents = 0;
     for (const group of input.groups) {
       const store = await this.publicStore.resolveBySlug(group.slug);
-      const items = await this.loadItems(store.vendorId, group.items);
+      const items = await this.loadItems(store.vendorId, group.items, input.stockCountry);
       const groupSubtotal = items.reduce((s, i) => s + i.unitRetailCents * i.qty, 0);
       productSubtotalCents += groupSubtotal;
       // Tax is destination-based and charged per sub-order on that vendor's
@@ -454,7 +457,7 @@ export class StorefrontCheckoutService {
     let productSubtotalCents = 0;
     for (const group of input.groups) {
       const store = await this.publicStore.resolveBySlug(group.slug);
-      const items = await this.loadItems(store.vendorId, group.items);
+      const items = await this.loadItems(store.vendorId, group.items, input.stockCountry);
       productSubtotalCents += items.reduce((s, i) => s + i.unitRetailCents * i.qty, 0);
       legs.push({
         slug: group.slug,
@@ -735,6 +738,7 @@ export class StorefrontCheckoutService {
   private async loadItems(
     vendorId: string,
     reqItems: Array<{ productId: string; quantity: number }>,
+    country: StockCountry = "US",
   ): Promise<CheckoutItem[]> {
     const out: CheckoutItem[] = [];
     for (const it of reqItems) {
@@ -759,7 +763,7 @@ export class StorefrontCheckoutService {
         FROM products p
         LEFT JOIN (
           SELECT product_id, SUM(quantity_available) AS avail
-          FROM skus WHERE status = 'ACTIVE' AND country = 'US' GROUP BY product_id
+          FROM skus WHERE status = 'ACTIVE' AND country = ${country} GROUP BY product_id
         ) s ON s.product_id = p.id
         WHERE p.id = ${it.productId}::uuid AND p.vendor_id = ${vendorId}::uuid
           AND p.listed = true AND p.status = 'ACTIVE'
@@ -792,6 +796,7 @@ export class StorefrontCheckoutService {
         widthIn: r.width_in,
         heightIn: r.height_in,
         available,
+        country,
       });
     }
     if (out.length === 0) {
@@ -924,7 +929,7 @@ export class StorefrontCheckoutService {
       const skus = await tx.$queryRaw<Array<{ id: string; free: number }>>(Prisma.sql`
         SELECT id, quantity_available AS free
         FROM skus
-        WHERE product_id = ${item.productId}::uuid AND status = 'ACTIVE' AND country = 'US'
+        WHERE product_id = ${item.productId}::uuid AND status = 'ACTIVE' AND country = ${item.country}
           AND quantity_available > 0
         ORDER BY free DESC
         FOR UPDATE
@@ -962,7 +967,7 @@ export class StorefrontCheckoutService {
           let remaining = item.qty;
           const skus = await tx.$queryRaw<Array<{ id: string; reserved: number }>>(Prisma.sql`
             SELECT id, quantity_reserved AS reserved FROM skus
-            WHERE product_id = ${item.productId}::uuid AND status = 'ACTIVE' AND country = 'US' AND quantity_reserved > 0
+            WHERE product_id = ${item.productId}::uuid AND status = 'ACTIVE' AND country = ${item.country} AND quantity_reserved > 0
             ORDER BY quantity_reserved DESC
             FOR UPDATE
           `);

@@ -66,11 +66,17 @@ export class StorefrontPublicController {
   @Public()
   @Get(":slug/products")
   @Throttle({ default: { limit: 120, ttl: 60_000 } })
-  async products(@Param("slug") slug: string, @Query("category") category?: string) {
+  async products(
+    @Param("slug") slug: string,
+    @Query("category") category?: string,
+    @Query("country") country?: string,
+  ) {
     const store = await this.publicStore.resolveBySlug(slug);
-    return this.publicStore.listProducts(store.vendorId, {
-      category: category?.trim() || undefined,
-    });
+    return this.publicStore.listProducts(
+      store.vendorId,
+      { category: category?.trim() || undefined },
+      country?.toUpperCase() === "CA" ? "CA" : "US",
+    );
   }
 
   @Public()
@@ -87,9 +93,14 @@ export class StorefrontPublicController {
   async product(
     @Param("slug") slug: string,
     @Param("id", new ParseUUIDPipe()) id: string,
+    @Query("country") country?: string,
   ) {
     const store = await this.publicStore.resolveBySlug(slug);
-    return this.publicStore.getProduct(store.vendorId, id);
+    return this.publicStore.getProduct(
+      store.vendorId,
+      id,
+      country?.toUpperCase() === "CA" ? "CA" : "US",
+    );
   }
 
   // Full listing with size×colour variants. `:id` may be a product id OR a
@@ -100,9 +111,14 @@ export class StorefrontPublicController {
   async listing(
     @Param("slug") slug: string,
     @Param("id", new ParseUUIDPipe()) id: string,
+    @Query("country") country?: string,
   ) {
     const store = await this.publicStore.resolveBySlug(slug);
-    return this.publicStore.getListing(store.vendorId, id);
+    return this.publicStore.getListing(
+      store.vendorId,
+      id,
+      country?.toUpperCase() === "CA" ? "CA" : "US",
+    );
   }
 
   @Public()

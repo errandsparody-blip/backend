@@ -34,9 +34,16 @@ const itemsSchema = z
   .min(1, "Add at least one item.")
   .max(50);
 
+// Which warehouse country the cart shops from. A cart may contain ONLY items
+// stored in this country — US-stored and CA-stored goods can't share a cart
+// (they ship from different warehouses). Default US keeps older clients working.
+export const stockCountrySchema = z.enum(["US", "CA"]).default("US");
+export type StockCountry = z.infer<typeof stockCountrySchema>;
+
 export const quoteSchema = z.object({
   items: itemsSchema,
   shipAddress: storefrontShipAddressSchema,
+  stockCountry: stockCountrySchema,
 });
 export type QuoteInput = z.infer<typeof quoteSchema>;
 
@@ -49,6 +56,7 @@ export const checkoutSchema = z.object({
   shippingSpeed: z.enum(["STANDARD", "EXPRESS"]),
   processor: z.enum(["STRIPE", "FLUTTERWAVE"]),
   discountCode: z.string().trim().min(1).max(40).optional(),
+  stockCountry: stockCountrySchema,
 });
 export type CheckoutInput = z.infer<typeof checkoutSchema>;
 
@@ -71,6 +79,7 @@ export const crossVendorQuoteSchema = z.object({
     .array(z.object({ slug: z.string().trim().min(1).max(60), items: itemsSchema }))
     .min(1, "Your cart is empty.")
     .max(20),
+  stockCountry: stockCountrySchema,
 });
 export type CrossVendorQuoteInput = z.infer<typeof crossVendorQuoteSchema>;
 
@@ -97,5 +106,6 @@ export const crossVendorCheckoutSchema = z.object({
   // One delivery speed for the whole cart — one shipment, one shipping charge.
   shippingSpeed: z.enum(["STANDARD", "EXPRESS"]),
   groups: z.array(crossVendorGroupSchema).min(1, "Your cart is empty.").max(20),
+  stockCountry: stockCountrySchema,
 });
 export type CrossVendorCheckoutInput = z.infer<typeof crossVendorCheckoutSchema>;

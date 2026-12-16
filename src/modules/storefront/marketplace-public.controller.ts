@@ -53,8 +53,11 @@ export class MarketplacePublicController {
   @Public()
   @Get("products")
   @Throttle({ default: { limit: 120, ttl: 60_000 } })
-  products(@Query("category") category?: string) {
-    return this.publicStore.listMarketplaceProducts({ category: category?.trim() || undefined });
+  products(@Query("category") category?: string, @Query("country") country?: string) {
+    return this.publicStore.listMarketplaceProducts(
+      { category: category?.trim() || undefined },
+      country?.toUpperCase() === "CA" ? "CA" : "US",
+    );
   }
 
   @Public()
