@@ -21,6 +21,8 @@
 import { Injectable, Logger, Optional } from "@nestjs/common";
 import { timingSafeEqual } from "crypto";
 
+import { loadConfig } from "../../common/config";
+
 import {
   PaymentProcessor,
   type CheckoutResult,
@@ -198,6 +200,38 @@ export class FlutterwaveProcessor extends PaymentProcessor {
     };
   }
 
+  /**
+   * Branding block for the hosted checkout page. `title` + `logo` +
+   * `description` are what render the USA Errands identity at the top of the
+   * Flutterwave page. NOTE: the business name Flutterwave shows next to the
+   * amount is also governed by the Flutterwave DASHBOARD account/business
+   * profile — in test mode that defaults to the account holder's personal
+   * name, so the dashboard business name must also be set to "USA Errands".
+   */
+  private checkoutCustomizations(): {
+    title: string;
+    description: string;
+    logo?: string;
+  } {
+    let logo: string | undefined;
+    try {
+      logo = `${loadConfig().WEB_PUBLIC_URL.replace(/\/+$/, "")}/myusafulllogo.png`;
+    } catch {
+      logo = undefined;
+    }
+    return {
+      title: "USA Errands",
+      description: "USA Errands order payment",
+      ...(logo ? { logo } : {}),
+    };
+  }
+
+  /** Buyer (payer) block. Passing the real buyer name stops Flutterwave from
+   *  falling back to a stale name remembered against the payer's email. */
+  private buildCustomer(email: string, name?: string): Record<string, string> {
+    return { email, ...(name && name.trim() ? { name: name.trim() } : {}) };
+  }
+
   async createCheckout(args: CreateCheckoutArgs): Promise<CheckoutResult> {
     // Unique per attempt so retries don't collide; the SF order reference travels
     // in meta for lookup on the webhook.
@@ -207,8 +241,8 @@ export class FlutterwaveProcessor extends PaymentProcessor {
       amount: args.amountCents / 100, // major unit
       currency: args.currency,
       redirect_url: args.successUrl,
-      customer: { email: args.buyerEmail },
-      customizations: { title: "USA Errands" },
+      customer: this.buildCustomer(args.buyerEmail, args.buyerName),
+      customizations: this.checkoutCustomizations(),
       subaccounts: [
         {
           id: args.vendorExternalAccountId,
@@ -250,8 +284,8 @@ export class FlutterwaveProcessor extends PaymentProcessor {
       amount: args.amountCents / 100, // major unit
       currency: args.currency,
       redirect_url: args.successUrl,
-      customer: { email: args.buyerEmail },
-      customizations: { title: "USA Errands" },
+      customer: this.buildCustomer(args.buyerEmail, args.buyerName),
+      customizations: this.checkoutCustomizations(),
       // No `subaccounts`: the whole amount settles to the platform, to be
       // distributed to vendors after the webhook confirms.
       meta: { reference: args.reference, cart: "1", ...(args.metadata ?? {}) },

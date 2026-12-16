@@ -41,6 +41,8 @@ export interface CreateCheckoutArgs {
   /** The vendor's connected destination — Stripe acct_… or Paystack subaccount. */
   vendorExternalAccountId: string;
   buyerEmail: string;
+  /** Buyer's name, shown as the payer on the hosted checkout page. */
+  buyerName?: string;
   successUrl: string;
   cancelUrl: string;
   /** Extra metadata mirrored onto the charge for reconciliation. */
@@ -67,6 +69,8 @@ export interface PlatformCheckoutArgs {
   amountCents: number;
   currency: string;
   buyerEmail: string;
+  /** Buyer's name, shown as the payer on the hosted checkout page. */
+  buyerName?: string;
   successUrl: string;
   cancelUrl: string;
   metadata?: Record<string, string>;

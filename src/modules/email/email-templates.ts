@@ -1472,18 +1472,104 @@ export function storefrontRefundTemplate(args: {
 export function storefrontOrderConfirmedTemplate(args: {
   buyerName?: string | null;
   orders: Array<{ reference: string; storeName?: string | null; totalCents: number }>;
+  /**
+   * The exact items the buyer bought — rendered with a product picture
+   * beside the name, qty and line price (mirrors the web receipt). When
+   * empty, the email falls back to the per-store summary.
+   */
+  items?: Array<{
+    storeName?: string | null;
+    name: string;
+    variant?: string | null;
+    qty: number;
+    unitRetailCents: number;
+    imageUrl?: string | null;
+  }>;
   grandTotalCents: number;
 }): RenderedEmail {
   const hi = args.buyerName ? `Hi ${escape(args.buyerName)},` : "Hi there,";
-  const money = (c: number) => `$${(c / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  const rows = args.orders
+  const money = (c: number) =>
+    `$${(c / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const refList = args.orders.map((o) => o.reference).join(", ");
+  const items = args.items ?? [];
+
+  // A 56px product thumbnail beside each line. Falls back to a neutral
+  // placeholder tile when the product has no image, so the layout never
+  // collapses. Email clients ignore CSS background on <td> inconsistently,
+  // so the placeholder is a bordered empty cell.
+  const thumb = (url?: string | null): string =>
+    url
+      ? `<img src="${escape(url)}" width="56" height="56" alt="" style="width:56px;height:56px;border-radius:6px;object-fit:cover;border:1px solid #E2DFD7;display:block;" />`
+      : `<div style="width:56px;height:56px;border-radius:6px;border:1px solid #E2DFD7;background:#F5F3EE;"></div>`;
+
+  // Group lines under their store so a multi-vendor cart reads like the
+  // on-site receipt (store header, then its items).
+  const byStore = new Map<string, typeof items>();
+  for (const it of items) {
+    const key = it.storeName ?? "Your order";
+    const list = byStore.get(key) ?? [];
+    list.push(it);
+    byStore.set(key, list);
+  }
+
+  const itemBlocks = Array.from(byStore.entries())
+    .map(([store, lines]) => {
+      const storeHead =
+        byStore.size > 1
+          ? `<tr><td colspan="2" style="padding:14px 0 4px 0;font-family:'JetBrains Mono',monospace;font-size:11px;letter-spacing:1px;text-transform:uppercase;color:#777270;">${escape(store)}</td></tr>`
+          : "";
+      const rows = lines
+        .map((l) => {
+          const lineTotal = money(l.unitRetailCents * l.qty);
+          const variant =
+            l.variant && l.variant.trim() && l.variant.toUpperCase() !== "STD"
+              ? ` · ${escape(l.variant)}`
+              : "";
+          return (
+            `<tr>` +
+            `<td style="padding:8px 0;vertical-align:top;width:56px;">${thumb(l.imageUrl)}</td>` +
+            `<td style="padding:8px 0 8px 12px;vertical-align:top;">` +
+            `<div style="color:#0A0A0A;font-weight:600;">${escape(l.name)}</div>` +
+            `<div style="color:#777270;font-size:13px;margin-top:2px;">Qty ${l.qty}${variant}</div>` +
+            `</td>` +
+            `<td style="padding:8px 0;vertical-align:top;text-align:right;color:#0A0A0A;white-space:nowrap;">${lineTotal}</td>` +
+            `</tr>`
+          );
+        })
+        .join("");
+      return storeHead + rows;
+    })
+    .join("");
+
+  // Fallback summary (used only when no item detail is available, e.g. a
+  // legacy order) — the old per-store total layout.
+  const summaryRows = args.orders
     .map(
       (o) =>
         `<tr><td style="padding:6px 0;color:#3A3A3A;">${escape(o.storeName ?? "Order")} · <span style="font-family:'JetBrains Mono',monospace;font-size:12px;color:#777270;">${escape(o.reference)}</span></td>` +
         `<td style="padding:6px 0;text-align:right;color:#0A0A0A;">${money(o.totalCents)}</td></tr>`,
     )
     .join("");
-  const refList = args.orders.map((o) => o.reference).join(", ");
+
+  const receiptTable =
+    items.length > 0
+      ? `<table style="width:100%;border-collapse:collapse;margin:8px 0 4px 0;">${itemBlocks}` +
+        `<tr><td colspan="2" style="padding:12px 0 0 0;border-top:1px solid #E2DFD7;font-weight:600;color:#0A0A0A;">Total paid</td>` +
+        `<td style="padding:12px 0 0 0;border-top:1px solid #E2DFD7;text-align:right;font-weight:600;color:#0A0A0A;white-space:nowrap;">${money(args.grandTotalCents)}</td></tr></table>`
+      : `<table style="width:100%;border-collapse:collapse;margin:8px 0 4px 0;">${summaryRows}` +
+        `<tr><td style="padding:10px 0 0 0;border-top:1px solid #E2DFD7;font-weight:600;color:#0A0A0A;">Total paid</td>` +
+        `<td style="padding:10px 0 0 0;border-top:1px solid #E2DFD7;text-align:right;font-weight:600;color:#0A0A0A;">${money(args.grandTotalCents)}</td></tr></table>`;
+
+  const textLines =
+    items.length > 0
+      ? items
+          .map(
+            (l) =>
+              `  ${l.name}${l.variant && l.variant.toUpperCase() !== "STD" ? ` (${l.variant})` : ""} × ${l.qty} — ${money(l.unitRetailCents * l.qty)}`,
+          )
+          .join("\n")
+      : args.orders.map((o) => `  ${o.storeName ?? "Order"} · ${o.reference}: ${money(o.totalCents)}`).join("\n");
+
   return {
     subject: `Your USA Errands order is confirmed (${refList})`,
     html: shell({
@@ -1492,16 +1578,14 @@ export function storefrontOrderConfirmedTemplate(args: {
       bodyHtml:
         `<p style="margin:0 0 12px 0;">${hi}</p>` +
         `<p style="margin:0 0 12px 0;">We've received your payment and your order is confirmed. Here's your receipt:</p>` +
-        `<table style="width:100%;border-collapse:collapse;margin:8px 0 4px 0;">${rows}` +
-        `<tr><td style="padding:10px 0 0 0;border-top:1px solid #E2DFD7;font-weight:600;color:#0A0A0A;">Total paid</td>` +
-        `<td style="padding:10px 0 0 0;border-top:1px solid #E2DFD7;text-align:right;font-weight:600;color:#0A0A0A;">${money(args.grandTotalCents)}</td></tr></table>` +
+        receiptTable +
         `<p style="margin:16px 0 12px 0;">Your delivery is included. We'll email you tracking as soon as it ships.</p>` +
         `<p style="margin:16px 0 0 0;color:#9C9892;font-size:13px;">— The USA Errands team</p>`,
     }),
     text:
       `${args.buyerName ? `Hi ${args.buyerName},` : "Hi there,"}\n\n` +
       `We've received your payment and your order is confirmed. Receipt:\n\n` +
-      args.orders.map((o) => `  ${o.storeName ?? "Order"} · ${o.reference}: ${money(o.totalCents)}`).join("\n") +
+      textLines +
       `\n\nTotal paid: ${money(args.grandTotalCents)}\n\n` +
       `Your delivery is included. We'll email you tracking as soon as it ships.\n\n` +
       `— The USA Errands team`,

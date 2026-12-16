@@ -37,6 +37,16 @@ interface OrderRow {
   store_name: string | null;
 }
 
+/** Shape of each entry in the storefront_orders.items JSON blob that the buyer
+ *  confirmation email needs. Written by StorefrontCheckoutService.persistSubOrder. */
+interface ConfirmItemJson {
+  productId?: string;
+  name?: string;
+  variant?: string | null;
+  qty?: number;
+  unitRetailCents?: number;
+}
+
 export interface MarkPaidResult {
   handled: boolean;
   reason?: "not_paid_event" | "order_not_found" | "amount_mismatch" | "already_processed";
@@ -305,9 +315,13 @@ export class StorefrontOrderService {
     this.logger.log({ reference: order.reference }, "storefront.order.paid");
 
     // Buyer confirmation + receipt (best-effort; idempotent per order).
+    const confirmItems = await this.buildConfirmItems([
+      { store_name: order.store_name, items: order.items as unknown as ConfirmItemJson[] },
+    ]).catch(() => []);
     const confirm = storefrontOrderConfirmedTemplate({
       buyerName: order.buyer_name,
       orders: [{ reference: order.reference, storeName: order.store_name, totalCents: order.total_cents }],
+      items: confirmItems,
       grandTotalCents: order.total_cents,
     });
     await this.email
@@ -371,13 +385,14 @@ export class StorefrontOrderService {
         buyer_email: string;
         buyer_name: string | null;
         store_name: string | null;
+        items: ConfirmItemJson[];
         returns_allowed: boolean | null;
         return_window_days: number | null;
       }>
     >(Prisma.sql`
       SELECT so.id, so.reference, so.status, so.total_cents, so.platform_fee_cents, so.currency,
              so.vendor_id, so.processor, so.payout_status,
-             so.buyer_email, so.buyer_name,
+             so.buyer_email, so.buyer_name, so.items,
              COALESCE(vs.display_name, v.business_name) AS store_name,
              vs.returns_allowed, vs.return_window_days
       FROM storefront_orders so
@@ -444,9 +459,13 @@ export class StorefrontOrderService {
     // One buyer confirmation + receipt for the whole cart (best-effort;
     // idempotent per cart group).
     const grandTotalCents = subs.reduce((s, o) => s + o.total_cents, 0);
+    const confirmItems = await this.buildConfirmItems(
+      subs.map((o) => ({ store_name: o.store_name, items: o.items })),
+    ).catch(() => []);
     const confirm = storefrontOrderConfirmedTemplate({
       buyerName: subs[0]!.buyer_name,
       orders: subs.map((o) => ({ reference: o.reference, storeName: o.store_name, totalCents: o.total_cents })),
+      items: confirmItems,
       grandTotalCents,
     });
     await this.email
@@ -462,6 +481,56 @@ export class StorefrontOrderService {
 
     this.logger.log({ cartGroupId, subOrders: subs.length }, "storefront.cart.paid_distributed");
     return { handled: true, reference: `CART-${cartGroupId}` };
+  }
+
+  /**
+   * Build the itemized line list (with product pictures) for the buyer
+   * confirmation email. Reads the name/variant/qty/price straight off each
+   * order's items JSON, and resolves the product image in one lookup keyed by
+   * productId. Best-effort: a missing image just renders a placeholder tile, so
+   * the email is never blocked on image resolution.
+   */
+  private async buildConfirmItems(
+    orders: Array<{ store_name: string | null; items: ConfirmItemJson[] | null }>,
+  ): Promise<
+    Array<{
+      storeName: string | null;
+      name: string;
+      variant: string | null;
+      qty: number;
+      unitRetailCents: number;
+      imageUrl: string | null;
+    }>
+  > {
+    const flat = orders.flatMap((o) =>
+      (o.items ?? []).map((it) => ({ storeName: o.store_name, it })),
+    );
+    const productIds = Array.from(
+      new Set(flat.map((f) => f.it.productId).filter((id): id is string => !!id)),
+    );
+    const imageByProduct = new Map<string, string | null>();
+    if (productIds.length > 0) {
+      try {
+        const imgs = await this.prisma.$queryRaw<Array<{ id: string; image_url: string | null }>>(
+          Prisma.sql`SELECT id, image_url FROM products WHERE id IN (${Prisma.join(
+            productIds.map((id) => Prisma.sql`${id}::uuid`),
+          )})`,
+        );
+        for (const r of imgs) imageByProduct.set(r.id, r.image_url);
+      } catch {
+        // Non-fatal — fall through with no images.
+      }
+    }
+    return flat
+      .filter((f) => f.it.name && typeof f.it.qty === "number")
+      .map((f) => ({
+        storeName: f.storeName,
+        name: f.it.name!,
+        variant: f.it.variant ?? null,
+        qty: f.it.qty!,
+        unitRetailCents: f.it.unitRetailCents ?? 0,
+        imageUrl: f.it.productId ? (imageByProduct.get(f.it.productId) ?? null) : null,
+      }));
   }
 
   /**
