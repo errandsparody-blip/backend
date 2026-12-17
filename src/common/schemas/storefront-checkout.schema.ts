@@ -12,6 +12,14 @@ const optionalPhone = z.preprocess(
   z.string().trim().min(7).max(30).optional(),
 );
 
+// Phone is mandatory at checkout (client Dec-2): carriers use it for delivery
+// exceptions, and support needs a way to reach the buyer.
+const requiredPhone = z
+  .string({ required_error: "Phone number is required." })
+  .trim()
+  .min(7, "Enter a valid phone number.")
+  .max(30);
+
 export const storefrontShipAddressSchema = z.object({
   recipientName: z.string().trim().min(1, "Required.").max(120),
   line1: z.string().trim().min(1, "Required.").max(120),
@@ -52,7 +60,7 @@ export const checkoutSchema = z.object({
   shipAddress: storefrontShipAddressSchema,
   buyerEmail: z.string().trim().toLowerCase().email("Enter a valid email.").max(254),
   buyerName: z.string().trim().min(1).max(120).optional(),
-  buyerPhone: optionalPhone,
+  buyerPhone: requiredPhone,
   shippingSpeed: z.enum(["STANDARD", "EXPRESS"]),
   processor: z.enum(["STRIPE", "FLUTTERWAVE"]),
   discountCode: z.string().trim().min(1).max(40).optional(),
@@ -102,7 +110,7 @@ export const crossVendorCheckoutSchema = z.object({
   shipAddress: storefrontShipAddressSchema,
   buyerEmail: z.string().trim().toLowerCase().email("Enter a valid email.").max(254),
   buyerName: z.string().trim().min(1).max(120).optional(),
-  buyerPhone: optionalPhone,
+  buyerPhone: requiredPhone,
   // One delivery speed for the whole cart — one shipment, one shipping charge.
   shippingSpeed: z.enum(["STANDARD", "EXPRESS"]),
   groups: z.array(crossVendorGroupSchema).min(1, "Your cart is empty.").max(20),

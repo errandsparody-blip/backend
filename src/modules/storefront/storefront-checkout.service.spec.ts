@@ -162,6 +162,7 @@ describe("StorefrontCheckoutService.createCrossVendorOrder", () => {
   const shared = {
     shipAddress: ADDR,
     buyerEmail: "buyer@gmail.com",
+    buyerPhone: "5551234567",
     stockCountry: "US" as const,
     // One delivery speed for the whole cart.
     shippingSpeed: "STANDARD" as const,
@@ -261,6 +262,7 @@ describe("StorefrontCheckoutService.createOrder", () => {
         items: [{ productId: PRODUCT, quantity: 1 }],
         shipAddress: ADDR,
         buyerEmail: "buyer@gmail.com",
+        buyerPhone: "5551234567",
         shippingSpeed: "EXPRESS",
         processor: "STRIPE",
         stockCountry: "US",
@@ -274,6 +276,7 @@ describe("StorefrontCheckoutService.createOrder", () => {
       items: [{ productId: PRODUCT, quantity: 2 }],
       shipAddress: ADDR,
       buyerEmail: "buyer@gmail.com",
+      buyerPhone: "5551234567",
       shippingSpeed: "STANDARD",
       processor: "STRIPE",
       stockCountry: "US",

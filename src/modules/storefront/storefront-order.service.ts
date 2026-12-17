@@ -488,14 +488,21 @@ export class StorefrontOrderService {
   }
 
   /**
-   * Super-admin remittance view (client Dec-2 task #B): recent paid
+   * Super-admin remittance view (client Dec-2 task #B + follow-ups): recent paid
    * marketplace/storefront orders, grouped by the customer's cart so a
-   * multi-vendor order reads as ONE payment with a per-vendor split. For each
-   * vendor leg we surface the product payout (their share), the platform fee we
-   * keep (shipping + fulfillment + tax), the payout status, and — once per
-   * charge — the Flutterwave service fee captured from the webhook.
+   * multi-vendor order reads as ONE payment with a per-vendor split.
+   *
+   * Money model, per the client's correction:
+   *  - USA Errands does NOT charge vendors a platform fee. The amount we keep on
+   *    an order is the customer's SHIPPING (plus fulfillment/tax), surfaced here
+   *    as `shippingKeptCents` at the order level — not a per-vendor "platform fee".
+   *  - Flutterwave takes a cut of the whole charge. We allocate that fee across
+   *    the vendors by each vendor's share of the product total, and show each
+   *    vendor's NET payout = product − their allocated fee share.
+   *
+   * Supports a paid-date range (`from`/`to`) and a row cap for pagination.
    */
-  async remittanceGroups(limit = 50): Promise<
+  async remittanceGroups(opts: { limit?: number; from?: Date; to?: Date } = {}): Promise<
     Array<{
       groupKey: string;
       reference: string;
@@ -505,18 +512,25 @@ export class StorefrontOrderService {
       paidAt: Date | null;
       currency: string;
       buyerPaidCents: number;
+      shippingKeptCents: number;
       processorFeeCents: number | null;
       vendors: Array<{
         reference: string;
         vendorName: string;
         productPayoutCents: number;
-        platformFeeCents: number;
+        feeShareCents: number;
+        netPayoutCents: number;
         payoutStatus: string;
         status: string;
       }>;
     }>
   > {
-    const capped = Math.min(Math.max(limit, 1), 200);
+    const capped = Math.min(Math.max(opts.limit ?? 50, 1), 500);
+    const conds = [Prisma.sql`so.status <> 'PENDING_PAYMENT'`];
+    if (opts.from) conds.push(Prisma.sql`so.paid_at >= ${opts.from}`);
+    if (opts.to) conds.push(Prisma.sql`so.paid_at <= ${opts.to}`);
+    const where = Prisma.join(conds, " AND ");
+
     const rows = await this.prisma.$queryRaw<
       Array<{
         id: string;
@@ -531,6 +545,7 @@ export class StorefrontOrderService {
         product_subtotal_cents: number;
         discount_cents: number;
         platform_fee_cents: number;
+        shipping_cents: number;
         processor_fee_cents: number | null;
         payout_status: string;
         status: string;
@@ -540,11 +555,11 @@ export class StorefrontOrderService {
       SELECT so.id, so.reference, so.cart_group_id, so.buyer_name, so.buyer_email,
              so.created_at, so.paid_at, so.currency, so.total_cents,
              so.product_subtotal_cents, so.discount_cents, so.platform_fee_cents,
-             so.processor_fee_cents, so.payout_status, so.status,
+             so.shipping_cents, so.processor_fee_cents, so.payout_status, so.status,
              v.business_name AS vendor_name
       FROM storefront_orders so
       JOIN vendors v ON v.id = so.vendor_id
-      WHERE so.status <> 'PENDING_PAYMENT'
+      WHERE ${where}
       ORDER BY so.paid_at DESC NULLS LAST, so.created_at DESC
       LIMIT ${capped}
     `);
@@ -568,6 +583,20 @@ export class StorefrontOrderService {
       // is stored identically on each leg — take the first non-null.
       const processorFeeCents =
         legs.map((l) => l.processor_fee_cents).find((f) => f != null) ?? null;
+      // Each vendor's gross product payout (never shipping/fee).
+      const grossByLeg = legs.map((l) => Math.max(0, l.product_subtotal_cents - l.discount_cents));
+      const grossTotal = grossByLeg.reduce((s, g) => s + g, 0);
+      // Allocate the Flutterwave fee across vendors by product share. Last leg
+      // absorbs the rounding remainder so the parts sum back to the charge fee.
+      const fee = processorFeeCents ?? 0;
+      let allocated = 0;
+      const feeShares = grossByLeg.map((g, i) => {
+        if (i === grossByLeg.length - 1) return fee - allocated;
+        const share = grossTotal > 0 ? Math.round((fee * g) / grossTotal) : 0;
+        allocated += share;
+        return share;
+      });
+
       return {
         groupKey: key,
         reference: isCart ? `CART-${first.cart_group_id}` : first.reference,
@@ -577,16 +606,22 @@ export class StorefrontOrderService {
         paidAt: first.paid_at,
         currency: first.currency,
         buyerPaidCents: legs.reduce((s, l) => s + l.total_cents, 0),
+        // Shipping the customer paid for the whole order (charged once per cart).
+        shippingKeptCents: legs.reduce((s, l) => s + l.shipping_cents, 0),
         processorFeeCents,
-        vendors: legs.map((l) => ({
-          reference: l.reference,
-          vendorName: l.vendor_name,
-          // Vendor's share = the discounted product amount (never shipping/fee).
-          productPayoutCents: Math.max(0, l.product_subtotal_cents - l.discount_cents),
-          platformFeeCents: l.platform_fee_cents,
-          payoutStatus: l.payout_status,
-          status: l.status,
-        })),
+        vendors: legs.map((l, i) => {
+          const gross = grossByLeg[i]!;
+          const feeShareCents = feeShares[i]!;
+          return {
+            reference: l.reference,
+            vendorName: l.vendor_name,
+            productPayoutCents: gross,
+            feeShareCents,
+            netPayoutCents: Math.max(0, gross - feeShareCents),
+            payoutStatus: l.payout_status,
+            status: l.status,
+          };
+        }),
       };
     });
   }
@@ -811,55 +846,128 @@ export class StorefrontOrderService {
    * holds drop out. Gives the vendor a clear "you've earned X, Y is on the way,
    * Z has paid out" without exposing platform internals.
    */
-  async earningsForVendor(vendorId: string): Promise<{
+  async earningsForVendor(
+    vendorId: string,
+    opts: { limit?: number; from?: Date; to?: Date } = {},
+  ): Promise<{
     heldCents: number;
     paidCents: number;
+    feeCents: number;
     currency: string;
-    upcoming: Array<{ reference: string; amountCents: number; releaseAt: string | null; status: string }>;
-    recentPaid: Array<{ reference: string; amountCents: number; paidAt: string | null }>;
+    upcoming: Array<{
+      reference: string;
+      grossCents: number;
+      feeShareCents: number;
+      amountCents: number;
+      releaseAt: string | null;
+      status: string;
+    }>;
+    recentPaid: Array<{
+      reference: string;
+      grossCents: number;
+      feeShareCents: number;
+      amountCents: number;
+      paidAt: string | null;
+    }>;
   }> {
+    const capped = Math.min(Math.max(opts.limit ?? 50, 1), 500);
+    // Per-order net = gross product share − this leg's allocated Flutterwave fee.
+    //   gross      = total_cents − platform_fee_cents (the vendor's product amount)
+    //   feeShare   = charge fee × (this leg's gross ÷ the whole cart's gross)
+    // For a single-store order the cart is just itself, so feeShare = the fee.
+    // Expressed once as a reusable SQL fragment keyed off each row `so`.
+    const grossExpr = Prisma.sql`(so.total_cents - so.platform_fee_cents)`;
+    const cartGrossExpr = Prisma.sql`
+      COALESCE((
+        SELECT SUM(s2.total_cents - s2.platform_fee_cents)
+        FROM storefront_orders s2
+        WHERE s2.cart_group_id = so.cart_group_id
+      ), ${grossExpr})`;
+    const feeShareExpr = Prisma.sql`
+      ROUND(
+        COALESCE(so.processor_fee_cents, 0)::numeric
+        * ${grossExpr}::numeric
+        / NULLIF(${cartGrossExpr}, 0)
+      )`;
+
+    const dateConds = (statusSql: Prisma.Sql) => {
+      const conds = [Prisma.sql`so.vendor_id = ${vendorId}::uuid`, statusSql];
+      if (opts.from) conds.push(Prisma.sql`so.paid_at >= ${opts.from}`);
+      if (opts.to) conds.push(Prisma.sql`so.paid_at <= ${opts.to}`);
+      return Prisma.join(conds, " AND ");
+    };
+
     const totals = await this.prisma.$queryRaw<
-      Array<{ held_cents: bigint | null; paid_cents: bigint | null }>
+      Array<{ held_cents: bigint | null; paid_cents: bigint | null; fee_cents: bigint | null }>
     >(Prisma.sql`
       SELECT
-        COALESCE(SUM(total_cents - platform_fee_cents) FILTER (WHERE payout_status IN ('HELD','PENDING')), 0) AS held_cents,
-        COALESCE(SUM(total_cents - platform_fee_cents) FILTER (WHERE payout_status = 'PAID'), 0) AS paid_cents
-      FROM storefront_orders
-      WHERE vendor_id = ${vendorId}::uuid
+        COALESCE(SUM((${grossExpr} - ${feeShareExpr})) FILTER (WHERE so.payout_status IN ('HELD','PENDING')), 0) AS held_cents,
+        COALESCE(SUM((${grossExpr} - ${feeShareExpr})) FILTER (WHERE so.payout_status = 'PAID'), 0) AS paid_cents,
+        COALESCE(SUM(${feeShareExpr}), 0) AS fee_cents
+      FROM storefront_orders so
+      WHERE ${dateConds(Prisma.sql`so.payout_status <> 'NONE'`)}
     `);
+
     const upcoming = await this.prisma.$queryRaw<
-      Array<{ reference: string; amount_cents: number; release_at: Date | null; payout_status: string }>
+      Array<{
+        reference: string;
+        gross_cents: number;
+        fee_share_cents: number;
+        release_at: Date | null;
+        payout_status: string;
+      }>
     >(Prisma.sql`
-      SELECT reference, (total_cents - platform_fee_cents) AS amount_cents, payout_release_at AS release_at, payout_status
-      FROM storefront_orders
-      WHERE vendor_id = ${vendorId}::uuid AND payout_status IN ('HELD','PENDING')
-      ORDER BY payout_release_at ASC NULLS LAST, created_at ASC
-      LIMIT 100
+      SELECT so.reference, ${grossExpr} AS gross_cents, ${feeShareExpr} AS fee_share_cents,
+             so.payout_release_at AS release_at, so.payout_status
+      FROM storefront_orders so
+      WHERE ${dateConds(Prisma.sql`so.payout_status IN ('HELD','PENDING')`)}
+      ORDER BY so.payout_release_at ASC NULLS LAST, so.created_at ASC
+      LIMIT ${capped}
     `);
+
     const recentPaid = await this.prisma.$queryRaw<
-      Array<{ reference: string; amount_cents: number; paid_at: Date | null }>
+      Array<{
+        reference: string;
+        gross_cents: number;
+        fee_share_cents: number;
+        paid_at: Date | null;
+      }>
     >(Prisma.sql`
-      SELECT reference, (total_cents - platform_fee_cents) AS amount_cents, paid_at
-      FROM storefront_orders
-      WHERE vendor_id = ${vendorId}::uuid AND payout_status = 'PAID'
-      ORDER BY updated_at DESC
-      LIMIT 50
+      SELECT so.reference, ${grossExpr} AS gross_cents, ${feeShareExpr} AS fee_share_cents, so.paid_at
+      FROM storefront_orders so
+      WHERE ${dateConds(Prisma.sql`so.payout_status = 'PAID'`)}
+      ORDER BY so.updated_at DESC
+      LIMIT ${capped}
     `);
+
     return {
       heldCents: Number(totals[0]?.held_cents ?? 0),
       paidCents: Number(totals[0]?.paid_cents ?? 0),
+      feeCents: Number(totals[0]?.fee_cents ?? 0),
       currency: "USD",
-      upcoming: upcoming.map((r) => ({
-        reference: r.reference,
-        amountCents: Number(r.amount_cents),
-        releaseAt: r.release_at ? r.release_at.toISOString() : null,
-        status: r.payout_status,
-      })),
-      recentPaid: recentPaid.map((r) => ({
-        reference: r.reference,
-        amountCents: Number(r.amount_cents),
-        paidAt: r.paid_at ? r.paid_at.toISOString() : null,
-      })),
+      upcoming: upcoming.map((r) => {
+        const gross = Number(r.gross_cents);
+        const feeShare = Number(r.fee_share_cents);
+        return {
+          reference: r.reference,
+          grossCents: gross,
+          feeShareCents: feeShare,
+          amountCents: Math.max(0, gross - feeShare),
+          releaseAt: r.release_at ? r.release_at.toISOString() : null,
+          status: r.payout_status,
+        };
+      }),
+      recentPaid: recentPaid.map((r) => {
+        const gross = Number(r.gross_cents);
+        const feeShare = Number(r.fee_share_cents);
+        return {
+          reference: r.reference,
+          grossCents: gross,
+          feeShareCents: feeShare,
+          amountCents: Math.max(0, gross - feeShare),
+          paidAt: r.paid_at ? r.paid_at.toISOString() : null,
+        };
+      }),
     };
   }
 

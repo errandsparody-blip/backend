@@ -717,14 +717,69 @@ export class AdminOrderService {
       });
       for (const p of prods) imageByProduct.set(p.id, p.imageUrl ?? null);
     }
-    const linesWithImages = orderLines.map((l) => ({
+    const ownVendorName =
+      (order as unknown as { vendor?: { businessName?: string | null } }).vendor?.businessName ??
+      null;
+    let linesWithImages = orderLines.map((l) => ({
       ...l,
       imageUrl: imageByProduct.get(l.productId) ?? null,
+      vendorName: ownVendorName,
     }));
+
+    // Consolidated primary: a multi-vendor cart ships as ONE parcel under this
+    // order's single label, so the packer must see EVERY sibling leg's items on
+    // the same pack view + packing slip (client Dec-2). Pull the linked siblings'
+    // lines and append them, each tagged with its own vendor so the slip shows
+    // who each item belongs to. Discovery uses raw SQL (the consolidation columns
+    // may postdate the sandbox Prisma client); the line fetch is keyed by id.
+    const sibIdRows = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      SELECT id FROM orders WHERE consolidated_into_order_id = ${id}::uuid
+    `);
+    const siblingIds = sibIdRows.map((r) => r.id);
+    if (siblingIds.length > 0) {
+      const siblings = await this.prisma.order.findMany({
+        where: { id: { in: siblingIds } },
+        include: {
+          lines: true,
+          vendor: { select: { businessName: true } },
+        },
+      });
+      const sibLines = siblings.flatMap((s) =>
+        ((s as unknown as { lines?: Array<{ productId: string }> }).lines ?? []).map((l) => ({
+          line: l,
+          vendorName:
+            (s as unknown as { vendor?: { businessName?: string | null } }).vendor?.businessName ??
+            null,
+        })),
+      );
+      const sibProductIds = Array.from(
+        new Set(sibLines.map((x) => x.line.productId).filter(Boolean)),
+      ).filter((pid) => !imageByProduct.has(pid));
+      if (sibProductIds.length > 0) {
+        const prods = await this.prisma.product.findMany({
+          where: { id: { in: sibProductIds } },
+          select: { id: true, imageUrl: true },
+        });
+        for (const p of prods) imageByProduct.set(p.id, p.imageUrl ?? null);
+      }
+      linesWithImages = [
+        ...linesWithImages,
+        ...sibLines.map((x) => ({
+          ...(x.line as object),
+          imageUrl: imageByProduct.get(x.line.productId) ?? null,
+          vendorName: x.vendorName,
+        })),
+      ] as typeof linesWithImages;
+    }
 
     return {
       ...order,
       lines: linesWithImages,
+      // Number of distinct vendors packed into this one shipment (1 unless this
+      // is a consolidated multi-vendor cart). Lets the slip show a vendor column.
+      consolidatedVendorCount: new Set(
+        linesWithImages.map((l) => (l as { vendorName?: string | null }).vendorName ?? ""),
+      ).size,
       packagingLabel,
       workflowVersion,
       // Surface the hold reason explicitly (it's a column on the row, but we

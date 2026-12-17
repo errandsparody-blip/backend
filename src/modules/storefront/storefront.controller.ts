@@ -23,6 +23,7 @@ import {
   Patch,
   Post,
   Put,
+  Query,
   UseGuards,
 } from "@nestjs/common";
 import { Role } from "@prisma/client";
@@ -103,10 +104,23 @@ export class StorefrontController {
     return this.orders.listForVendor(user.vendorId!);
   }
 
-  // Storefront earnings wallet — held (on the way) vs paid out.
+  // Storefront earnings wallet — held (on the way) vs paid out, net of the
+  // Flutterwave fee, with an optional paid-date range + row cap.
   @Get("earnings")
-  earnings(@CurrentUser() user: AuthenticatedUser) {
-    return this.orders.earningsForVendor(user.vendorId!);
+  earnings(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query("limit") limit?: string,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
+  ) {
+    const n = Number.parseInt(limit ?? "", 10);
+    const fromD = from ? new Date(from) : undefined;
+    const toD = to ? new Date(`${to}T23:59:59.999Z`) : undefined;
+    return this.orders.earningsForVendor(user.vendorId!, {
+      limit: Number.isFinite(n) ? n : 50,
+      from: fromD && !Number.isNaN(fromD.getTime()) ? fromD : undefined,
+      to: toD && !Number.isNaN(toD.getTime()) ? toD : undefined,
+    });
   }
 
   @Get("orders/:reference")

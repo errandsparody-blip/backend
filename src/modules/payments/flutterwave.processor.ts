@@ -215,7 +215,9 @@ export class FlutterwaveProcessor extends PaymentProcessor {
   } {
     let logo: string | undefined;
     try {
-      logo = `${loadConfig().WEB_PUBLIC_URL.replace(/\/+$/, "")}/myusafulllogo.png`;
+      // Current brand mark (same file the live site header uses). The old
+      // myusafulllogo.png is stale — do not point at it (client Dec-2).
+      logo = `${loadConfig().WEB_PUBLIC_URL.replace(/\/+$/, "")}/usa-errands-logo.png`;
     } catch {
       logo = undefined;
     }

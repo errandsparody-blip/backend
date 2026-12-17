@@ -65,9 +65,20 @@ export class AdminStorefrontOrderController {
    */
   @Get("remittance")
   @Roles(Role.SUPER_ADMIN, Role.FINANCE_ADMIN)
-  remittance(@Query("limit") limit?: string) {
+  remittance(
+    @Query("limit") limit?: string,
+    @Query("from") from?: string,
+    @Query("to") to?: string,
+  ) {
     const n = Number.parseInt(limit ?? "", 10);
-    return this.orders.remittanceGroups(Number.isFinite(n) ? n : 50);
+    const fromD = from ? new Date(from) : undefined;
+    // Include the whole "to" day by pushing to end-of-day.
+    const toD = to ? new Date(`${to}T23:59:59.999Z`) : undefined;
+    return this.orders.remittanceGroups({
+      limit: Number.isFinite(n) ? n : 50,
+      from: fromD && !Number.isNaN(fromD.getTime()) ? fromD : undefined,
+      to: toD && !Number.isNaN(toD.getTime()) ? toD : undefined,
+    });
   }
 
   /** Unified-cart sub-orders whose vendor payout failed — for admin follow-up. */
