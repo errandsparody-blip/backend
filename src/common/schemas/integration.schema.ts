@@ -121,6 +121,11 @@ export const integrationOrderSchema = z
       .max(80)
       .regex(/^[A-Za-z0-9_\-./#]+$/, "Reference can include letters, digits, and -_./#."),
     recipient: integrationRecipientSchema,
+    // Which warehouse country USA Errands should fulfil this order from (US or
+    // CA). Independent of the ship-to country — a Canada-stocked order can ship
+    // to the US and vice versa. Omit to route by the recipient's country (the
+    // previous behaviour), set it to pin the integration to one country's stock.
+    stockCountry: z.enum(["US", "CA"]).optional(),
     lines: z.array(integrationOrderLineSchema).min(1).max(50),
     // How the parcel ships:
     //   PLATFORM_SHIP  — USA Errands ships it. Only the fulfillment fee is

@@ -233,7 +233,7 @@ export class IntegrationOrderService {
     const routeByCountry = await this.configFlags.isEnabled(COUNTRY_ROUTING_CONFIG_KEY);
     const mapping = await this.resolveLines(vendorId, input.lines, {
       routeByCountry,
-      country: toFulfillmentCountry(input.recipient.country),
+      country: toFulfillmentCountry(input.stockCountry ?? input.recipient.country),
     });
     if (mapping.kind === "UNMAPPED") return { kind: "HELD", reason: "UNMAPPED_SKU" };
     if (mapping.kind === "OUT_OF_STOCK") return { kind: "HELD", reason: "INSUFFICIENT_STOCK" };
@@ -451,7 +451,7 @@ export class IntegrationOrderService {
         referenceType: "order",
         referenceId: orderId,
         // USA + Canada (0079): tag the entry with the order's country.
-        country: toFulfillmentCountry(input.recipient.country),
+        country: toFulfillmentCountry(input.stockCountry ?? input.recipient.country),
         actorId: actorId ?? undefined,
       },
       tx as unknown as Parameters<typeof this.wallet.debit>[1],
@@ -652,7 +652,7 @@ export class IntegrationOrderService {
     const routeByCountry = await this.configFlags.isEnabled(COUNTRY_ROUTING_CONFIG_KEY);
     const mapping = await this.resolveLines(vendorId, input.lines, {
       routeByCountry,
-      country: toFulfillmentCountry(input.recipient.country),
+      country: toFulfillmentCountry(input.stockCountry ?? input.recipient.country),
     });
     if (mapping.kind === "UNMAPPED") return { kind: "HELD", reason: "UNMAPPED_SKU" };
     if (mapping.kind === "OUT_OF_STOCK") return { kind: "HELD", reason: "INSUFFICIENT_STOCK" };
@@ -1188,7 +1188,7 @@ export class IntegrationOrderService {
         // has no country bucket yet — 0 available — is still named, rather than
         // leaving the vendor a bare "not enough stock".
         const routeByCountry = await this.configFlags.isEnabled(COUNTRY_ROUTING_CONFIG_KEY);
-        const country = toFulfillmentCountry(input.recipient.country);
+        const country = toFulfillmentCountry(input.stockCountry ?? input.recipient.country);
         const codes = Array.from(new Set(input.lines.map((l) => l.sku)));
         const skuWhere =
           routeByCountry
