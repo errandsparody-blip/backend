@@ -389,6 +389,7 @@ export class FlutterwaveProcessor extends PaymentProcessor {
         status?: string;
         amount?: number;
         app_fee?: number;
+        amount_settled?: number;
         currency?: string;
         meta?: { reference?: string };
       };
@@ -400,11 +401,32 @@ export class FlutterwaveProcessor extends PaymentProcessor {
         paymentRef: event.data.id != null ? String(event.data.id) : null,
         amountCents: typeof event.data.amount === "number" ? Math.round(event.data.amount * 100) : null,
         currency: event.data.currency ?? null,
-        processorFeeCents:
-          typeof event.data.app_fee === "number" ? Math.round(event.data.app_fee * 100) : null,
+        processorFeeCents: this.totalDeductionCents(event.data),
       };
     }
     return { type: "other", reference: null, paymentRef: null, amountCents: null, currency: null };
+  }
+
+  /**
+   * Flutterwave's TOTAL deduction from the charge, in cents — the processing
+   * fee AND the VAT together, so both are split across the cart's vendors (the
+   * client's VAT decision: vendors bear their share, nothing is absorbed).
+   *
+   * Computed as (amount charged − amount settled) when Flutterwave reports the
+   * settled figure — that difference is everything they took (fee + VAT + any
+   * other), and both numbers are in our USD settlement currency, so there's no
+   * cross-currency mixing. Falls back to `app_fee` when `amount_settled` is
+   * absent. Returns null when neither is available.
+   */
+  private totalDeductionCents(data: {
+    amount?: number;
+    app_fee?: number;
+    amount_settled?: number;
+  }): number | null {
+    if (typeof data.amount === "number" && typeof data.amount_settled === "number") {
+      return Math.max(0, Math.round((data.amount - data.amount_settled) * 100));
+    }
+    return typeof data.app_fee === "number" ? Math.round(data.app_fee * 100) : null;
   }
 
   /**
@@ -424,6 +446,7 @@ export class FlutterwaveProcessor extends PaymentProcessor {
       status?: string;
       amount?: number;
       app_fee?: number;
+      amount_settled?: number;
       currency?: string;
       tx_ref?: string;
       meta?: { reference?: string };
@@ -447,8 +470,7 @@ export class FlutterwaveProcessor extends PaymentProcessor {
         paymentRef: data.id != null ? String(data.id) : null,
         amountCents: typeof data.amount === "number" ? Math.round(data.amount * 100) : null,
         currency: data.currency ?? null,
-        processorFeeCents:
-          typeof data.app_fee === "number" ? Math.round(data.app_fee * 100) : null,
+        processorFeeCents: this.totalDeductionCents(data),
       };
     }
     return { type: "other", reference: null, paymentRef: null, amountCents: null, currency: null };
