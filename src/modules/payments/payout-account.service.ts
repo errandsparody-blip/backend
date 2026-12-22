@@ -5,7 +5,13 @@
  *
  * Raw SQL throughout so it works before the Prisma client is regenerated.
  */
-import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  ServiceUnavailableException,
+} from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 
 import { PrismaService } from "../../common/prisma.service";
@@ -26,6 +32,7 @@ export interface PayoutAccountRow {
 
 @Injectable()
 export class PayoutAccountService {
+  private readonly logger = new Logger(PayoutAccountService.name);
   constructor(
     private readonly prisma: PrismaService,
     private readonly registry: PaymentProcessorRegistry,
@@ -36,7 +43,19 @@ export class PayoutAccountService {
   /** Flutterwave settlement banks for the connect form's dropdown. */
   async listFlutterwaveBanks(country = "NG"): Promise<Array<{ name: string; code: string }>> {
     if (!this.flutterwave.isConfigured()) return [];
-    return this.flutterwave.listBanks(country);
+    try {
+      return await this.flutterwave.listBanks(country);
+    } catch (err) {
+      // A Flutterwave outage or an invalid key makes the bank list unreachable.
+      // Return a clean 503 (not a raw 500) so the connect form can tell the
+      // vendor the processor is temporarily unavailable rather than crashing.
+      this.logger.error({ err: `${err}`, country }, "payout.flutterwave_banks_failed");
+      throw new ServiceUnavailableException({
+        message:
+          "Couldn't load banks right now — the payment processor isn't reachable. Please try again shortly.",
+        code: "flutterwave_unreachable",
+      });
+    }
   }
 
   async list(vendorId: string): Promise<PayoutAccountRow[]> {

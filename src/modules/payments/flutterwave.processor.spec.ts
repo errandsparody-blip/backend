@@ -6,7 +6,8 @@ const HASH = "my-dashboard-verif-hash";
 function okFetch(data: unknown) {
   return jest.fn().mockResolvedValue({
     ok: true,
-    json: async () => ({ status: "success", data }),
+    status: 200,
+    text: async () => JSON.stringify({ status: "success", data }),
   });
 }
 
@@ -152,18 +153,22 @@ describe("FlutterwaveProcessor.createSubaccount / listBanks", () => {
       // POST /subaccounts → duplicate error
       .mockResolvedValueOnce({
         ok: false,
-        json: async () => ({
-          status: "error",
-          message: "A subaccount with the account number and bank already exists",
-        }),
+        status: 400,
+        text: async () =>
+          JSON.stringify({
+            status: "error",
+            message: "A subaccount with the account number and bank already exists",
+          }),
       })
       // GET /subaccounts?account_number=… → the existing one
       .mockResolvedValueOnce({
         ok: true,
-        json: async () => ({
-          status: "success",
-          data: [{ subaccount_id: "RS_EXISTING", account_number: "0690000031" }],
-        }),
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            status: "success",
+            data: [{ subaccount_id: "RS_EXISTING", account_number: "0690000031" }],
+          }),
       });
     const proc = new FlutterwaveProcessor(SECRET, HASH, fetchMock as never);
     const { externalAccountId } = await proc.createSubaccount({

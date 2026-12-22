@@ -466,13 +466,32 @@ export class StorefrontPublicService {
 
   /** Featured stores strip. */
   async listFeaturedStores(): Promise<
-    Array<{ slug: string; displayName: string; logoUrl: string | null; accentColor: string | null }>
+    Array<{
+      slug: string;
+      displayName: string;
+      logoUrl: string | null;
+      accentColor: string | null;
+      shipCountries: string[];
+    }>
   > {
     const rows = await this.prisma.$queryRaw<
-      Array<{ slug: string; name: string; logo_url: string | null; accent_color: string | null }>
+      Array<{
+        slug: string;
+        name: string;
+        logo_url: string | null;
+        accent_color: string | null;
+        ship_countries: string[] | null;
+      }>
     >(Prisma.sql`
       SELECT v.slug, COALESCE(vs.display_name, v.business_name) AS name,
-             vs.logo_url, vs.accent_color
+             vs.logo_url, vs.accent_color,
+             -- The countries this vendor actually holds in-stock inventory in,
+             -- so the storefront badge reflects reality (never claims Canada
+             -- when there's no Canadian stock).
+             (SELECT ARRAY_AGG(DISTINCT s.country)
+                FROM skus s JOIN products p ON p.id = s.product_id
+                WHERE p.vendor_id = v.id AND s.status = 'ACTIVE' AND s.quantity_available > 0
+             ) AS ship_countries
       FROM vendors v LEFT JOIN vendor_storefronts vs ON vs.vendor_id = v.id
       WHERE v.storefront_enabled = true AND v.marketplace_featured = true AND v.slug IS NOT NULL
       ORDER BY v.updated_at DESC
@@ -483,6 +502,8 @@ export class StorefrontPublicService {
       displayName: r.name,
       logoUrl: r.logo_url,
       accentColor: r.accent_color,
+      // Normalise to the US/CA set we support, order US first.
+      shipCountries: ["US", "CA"].filter((c) => (r.ship_countries ?? []).includes(c)),
     }));
   }
 

@@ -72,8 +72,13 @@ export class FlutterwaveProcessor extends PaymentProcessor {
     @Optional() fetchFn?: FetchFn,
   ) {
     super();
-    this.secretKey = secretKey ?? process.env.FLUTTERWAVE_SECRET_KEY ?? "";
-    this.secretHash = secretHash ?? process.env.FLUTTERWAVE_SECRET_HASH ?? "";
+    // Trim the credentials. A key pasted into the hosting env with a trailing
+    // newline or stray whitespace is "present" (length > 0) but produces a
+    // malformed Authorization header, so Flutterwave serves an HTML error page
+    // and every call fails with a JSON-parse error. Trimming defends against
+    // that common cause of a "configured but won't authenticate" key.
+    this.secretKey = (secretKey ?? process.env.FLUTTERWAVE_SECRET_KEY ?? "").trim();
+    this.secretHash = (secretHash ?? process.env.FLUTTERWAVE_SECRET_HASH ?? "").trim();
     this.fetchFn = fetchFn ?? globalThis.fetch;
   }
 
@@ -88,10 +93,32 @@ export class FlutterwaveProcessor extends PaymentProcessor {
       headers: {
         Authorization: `Bearer ${this.secretKey}`,
         "Content-Type": "application/json",
+        // Send an explicit User-Agent + Accept. Flutterwave's edge (Cloudflare)
+        // can serve an HTML bot-challenge to server-to-server requests that omit
+        // a User-Agent, which then fails JSON parsing and breaks every call.
+        "User-Agent": "USAErrands/1.0 (+https://myusaerrands.com)",
+        Accept: "application/json",
       },
       body: body ? JSON.stringify(body) : undefined,
     });
-    const json = (await res.json()) as { status: string; message?: string; data?: T };
+    // Read the body as text first so a non-JSON response (an HTML error page
+    // from an invalid key, a WAF/Cloudflare block, or an API outage) produces a
+    // clear, actionable error instead of a cryptic "Unexpected token '<'" JSON
+    // parse failure that bubbles up as a 500 with no clue to the cause.
+    const raw = await res.text();
+    let json: { status?: string; message?: string; data?: T } | null = null;
+    try {
+      json = JSON.parse(raw) as { status?: string; message?: string; data?: T };
+    } catch {
+      json = null;
+    }
+    if (!json) {
+      throw new Error(
+        `Flutterwave ${method} ${path} returned a non-JSON response (HTTP ${res.status}). ` +
+          `This usually means the secret key is invalid/expired or the API is unreachable. ` +
+          `Check the Flutterwave key in the hosting environment.`,
+      );
+    }
     if (!res.ok || json.status !== "success") {
       throw new Error(`Flutterwave ${method} ${path} failed: ${json.message ?? res.status}`);
     }
