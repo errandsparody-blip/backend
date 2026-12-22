@@ -122,56 +122,93 @@ export class StorageBillingJob {
           }
           // The storage charge went through, so the vendor is current again.
           // Clear a prior STORAGE_OVERDUE flag (scoped to that status so we
-          // never reactivate a SUSPENDED/CLOSED wallet).
-          await tx.wallet.updateMany({
-            where: { vendorId: v.id, status: "STORAGE_OVERDUE" },
-            data: { status: "ACTIVE" },
-          });
+          // never reactivate a SUSPENDED/CLOSED wallet) and reset the overdue
+          // reminder clock so a future episode starts fresh. Raw SQL because
+          // storage_overdue_reminded_at (0090) may postdate the generated client.
+          await tx.$executeRaw(Prisma.sql`
+            UPDATE wallets
+            SET status = 'ACTIVE', storage_overdue_reminded_at = NULL, updated_at = now()
+            WHERE vendor_id = ${v.id}::uuid AND status = 'STORAGE_OVERDUE'
+          `);
         });
         billed++;
       } catch (err) {
         if ((err as { response?: { code?: string } }).response?.code === "insufficient_funds") {
           // Flag overdue only from ACTIVE → never clobber SUSPENDED/CLOSED.
           // updateMany's count tells us whether this is a NEW overdue episode
-          // (ACTIVE → STORAGE_OVERDUE just now) versus one that was already
-          // flagged on a prior run — so we email the vendor exactly once per
-          // episode instead of every night until they pay.
+          // (ACTIVE → STORAGE_OVERDUE just now) versus one already flagged on a
+          // prior run.
           const flipped = await this.prisma.wallet.updateMany({
             where: { vendorId: v.id, status: "ACTIVE" },
             data: { status: "STORAGE_OVERDUE" },
           });
+          const firstNotice = flipped.count > 0;
+
+          // Reminder cadence: email on the first overdue run, then at most once
+          // a WEEK while the wallet stays overdue (not every night). Read the
+          // last-reminded timestamp via raw SQL (0090 column; may postdate the
+          // generated client).
+          let shouldEmail = firstNotice;
+          if (!firstNotice) {
+            const rows = await this.prisma.$queryRaw<Array<{ remindedAt: Date | null }>>(Prisma.sql`
+              SELECT storage_overdue_reminded_at AS "remindedAt"
+              FROM wallets WHERE vendor_id = ${v.id}::uuid
+            `);
+            const last = rows[0]?.remindedAt ?? null;
+            const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+            shouldEmail = !last || today.getTime() - new Date(last).getTime() >= WEEK_MS;
+          }
+
           await this.audit.log({
             action: "wallet.storage_overdue",
             resourceType: "wallet",
             resourceId: v.id,
-            afterState: { liabilityCents: totalCents, firstNotice: flipped.count > 0 },
+            afterState: { liabilityCents: totalCents, firstNotice, reminderSent: shouldEmail },
           });
-          if (flipped.count > 0) {
+
+          if (shouldEmail) {
             const dollars = `$${(totalCents / 100).toFixed(2)}`;
+            const subject = firstNotice
+              ? `Action needed: your ${dollars} storage fee couldn't be charged`
+              : `Reminder: your ${dollars} storage fee is still outstanding`;
+            const lead = firstNotice
+              ? `We tried to charge your storage fee of <strong>${dollars}</strong>, but your USA Errands wallet balance was too low to cover it.`
+              : `This is a weekly reminder — your storage fee of <strong>${dollars}</strong> is still outstanding because your USA Errands wallet balance is too low to cover it.`;
+            const leadText = firstNotice
+              ? `We tried to charge your storage fee of ${dollars}, but your USA Errands wallet balance was too low.`
+              : `Weekly reminder — your storage fee of ${dollars} is still outstanding because your USA Errands wallet balance is too low.`;
             // Best-effort — a mail hiccup must never break the billing run.
             await this.notifications
               .emit({
                 vendorId: v.id,
                 type: "wallet.storage_overdue",
                 severity: "WARNING",
-                title: "Storage fee couldn't be charged",
-                body: `We tried to charge your ${dollars} storage fee but your wallet balance was too low. Add funds and we'll collect it automatically on the next daily run — no need to do anything else.`,
+                title: firstNotice ? "Storage fee couldn't be charged" : "Storage fee still outstanding",
+                body: `${firstNotice ? "" : "Reminder: "}We couldn't collect your ${dollars} storage fee — your wallet balance is too low. Add funds and we'll collect it automatically on the next daily run.`,
                 href: "/wallet",
                 email: {
-                  subject: `Action needed: your ${dollars} storage fee couldn't be charged`,
+                  subject,
                   html:
                     `<p>Hi,</p>` +
-                    `<p>We tried to charge your storage fee of <strong>${dollars}</strong>, but your USA Errands wallet balance was too low to cover it.</p>` +
+                    `<p>${lead}</p>` +
                     `<p>Please add funds to your wallet. Once your balance can cover it, we'll charge the outstanding storage automatically on the next daily run — your billing cycle stays on schedule and nothing is skipped.</p>` +
-                    `<p>Until then, your account will show as <strong>storage overdue</strong>.</p>` +
+                    `<p>Until then, your account will show as <strong>storage overdue</strong>${firstNotice ? "" : ", and we'll send this reminder once a week"}.</p>` +
                     `<p><a href="https://www.myusaerrands.com/wallet">Add funds to your wallet →</a></p>`,
                   text:
-                    `We tried to charge your storage fee of ${dollars}, but your USA Errands wallet balance was too low.\n\n` +
+                    `${leadText}\n\n` +
                     `Please add funds. Once your balance can cover it, we'll charge the outstanding storage automatically on the next daily run — your cycle stays on schedule.\n\n` +
-                    `Until then, your account shows as storage overdue.\n\n` +
+                    `Until then, your account shows as storage overdue${firstNotice ? "" : ", and we'll remind you weekly"}.\n\n` +
                     `Add funds: https://www.myusaerrands.com/wallet`,
                 },
               })
+              .catch(() => undefined);
+
+            // Stamp the reminder clock so the next email is at least a week out.
+            await this.prisma
+              .$executeRaw(Prisma.sql`
+                UPDATE wallets SET storage_overdue_reminded_at = now()
+                WHERE vendor_id = ${v.id}::uuid
+              `)
               .catch(() => undefined);
           }
           overdue++;

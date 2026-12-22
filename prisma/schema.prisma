@@ -1206,6 +1206,12 @@ model Wallet {
 
   status                   WalletStatus @default(ACTIVE)
 
+  // When we last emailed the vendor that their storage charge couldn't be
+  // collected (Migration 0090). The daily billing job re-sends the reminder at
+  // most once a week while the wallet stays STORAGE_OVERDUE; cleared on return
+  // to ACTIVE so each overdue episode starts fresh.
+  storageOverdueRemindedAt DateTime?    @map("storage_overdue_reminded_at")
+
   createdAt                DateTime     @default(now()) @map("created_at")
   updatedAt                DateTime     @updatedAt @map("updated_at")
 
