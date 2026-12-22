@@ -277,6 +277,10 @@ export class OrderPackService {
       orderNumber: number;
       vendorBusinessName: string;
       lineCount: number;
+      /** Distinct vendors packed into this shipment — >1 for a consolidated
+       *  multi-vendor cart, so the queue row can show "3 vendors" + the true
+       *  total line count rather than just the lead leg's. */
+      vendorCount: number;
       submittedAt: string | null;
       recipientName: string;
       shipCity: string;
@@ -299,16 +303,49 @@ export class OrderPackService {
         _count: { select: { lines: true } },
       },
     });
-    return rows.map((o) => ({
-      id: o.id,
-      orderNumber: o.orderNumber,
-      vendorBusinessName: o.vendor?.businessName ?? "—",
-      lineCount: o._count.lines,
-      submittedAt: o.submittedAt?.toISOString() ?? null,
-      recipientName: o.recipientName,
-      shipCity: o.shipCity,
-      shipState: o.shipState,
-    }));
+
+    // For consolidated primaries, fold in the linked siblings' line counts and
+    // vendor spread so the queue row reflects the WHOLE shipment (all vendors,
+    // all items) — not just the lead leg (client Dec-2 pack follow-up).
+    const ids = rows.map((r) => r.id);
+    const extraByPrimary = new Map<string, { lines: number; vendors: number }>();
+    if (ids.length > 0) {
+      const agg = await this.prisma.$queryRaw<
+        Array<{ primary_id: string; vendor_count: bigint; line_count: bigint }>
+      >(Prisma.sql`
+        SELECT o.consolidated_into_order_id AS primary_id,
+               COUNT(DISTINCT o.vendor_id) AS vendor_count,
+               COALESCE(SUM(lc.cnt), 0) AS line_count
+        FROM orders o
+        LEFT JOIN (SELECT order_id, COUNT(*) AS cnt FROM order_lines GROUP BY order_id) lc
+               ON lc.order_id = o.id
+        WHERE o.consolidated_into_order_id IN (${Prisma.join(
+          ids.map((id) => Prisma.sql`${id}::uuid`),
+        )})
+        GROUP BY o.consolidated_into_order_id
+      `);
+      for (const r of agg) {
+        extraByPrimary.set(r.primary_id, {
+          lines: Number(r.line_count),
+          vendors: Number(r.vendor_count),
+        });
+      }
+    }
+
+    return rows.map((o) => {
+      const extra = extraByPrimary.get(o.id);
+      return {
+        id: o.id,
+        orderNumber: o.orderNumber,
+        vendorBusinessName: o.vendor?.businessName ?? "—",
+        lineCount: o._count.lines + (extra?.lines ?? 0),
+        vendorCount: 1 + (extra?.vendors ?? 0),
+        submittedAt: o.submittedAt?.toISOString() ?? null,
+        recipientName: o.recipientName,
+        shipCity: o.shipCity,
+        shipState: o.shipState,
+      };
+    });
   }
 
   /**
