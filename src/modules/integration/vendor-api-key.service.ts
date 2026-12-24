@@ -42,6 +42,9 @@ export interface IntegrationSettings {
    * builds the full URL from this + the API base.
    */
   woocommerceWebhookToken: string | null;
+  /** Direct-Shopify webhook token (embedded in the webhook URL the vendor pastes
+   *  into Shopify). Null until they connect. */
+  shopifyWebhookToken: string | null;
 }
 
 @Injectable()
@@ -115,14 +118,17 @@ export class VendorApiKeyService {
     });
     // woocommerce_webhook_token read via raw SQL — the sandbox Prisma client may
     // not include the migration-0086 column yet.
-    const tokRows = await this.prisma.$queryRaw<Array<{ woocommerce_webhook_token: string | null }>>(
-      Prisma.sql`SELECT woocommerce_webhook_token FROM vendors WHERE id = ${vendorId}::uuid`,
+    const tokRows = await this.prisma.$queryRaw<
+      Array<{ woocommerce_webhook_token: string | null; shopify_webhook_token: string | null }>
+    >(
+      Prisma.sql`SELECT woocommerce_webhook_token, shopify_webhook_token FROM vendors WHERE id = ${vendorId}::uuid`,
     );
     return {
       defaultCarrierService: vendor.integrationDefaultCarrierService,
       defaultInsurance: vendor.integrationDefaultInsurance,
       keys: await this.listKeys(vendorId),
       woocommerceWebhookToken: tokRows[0]?.woocommerce_webhook_token ?? null,
+      shopifyWebhookToken: tokRows[0]?.shopify_webhook_token ?? null,
     };
   }
 
@@ -140,6 +146,25 @@ export class VendorApiKeyService {
     await this.audit.log({
       actorId,
       action: "integration.woocommerce.connected",
+      resourceType: "vendor",
+      resourceId: vendorId,
+    });
+    return { token };
+  }
+
+  /**
+   * Generate (or rotate) the vendor's direct-Shopify webhook token and return
+   * it. Mirrors connectWooCommerce. Rotating invalidates the URL the vendor had
+   * pasted into Shopify, so the UI warns them to update it.
+   */
+  async connectShopify(vendorId: string, actorId: string): Promise<{ token: string }> {
+    const token = this.crypto.randomToken(32);
+    await this.prisma.$executeRaw(
+      Prisma.sql`UPDATE vendors SET shopify_webhook_token = ${token} WHERE id = ${vendorId}::uuid`,
+    );
+    await this.audit.log({
+      actorId,
+      action: "integration.shopify.connected",
       resourceType: "vendor",
       resourceId: vendorId,
     });

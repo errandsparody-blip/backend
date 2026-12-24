@@ -88,4 +88,15 @@ export class VendorIntegrationController {
   connectWooCommerce(@CurrentUser() user: AuthenticatedUser) {
     return this.keys.connectWooCommerce(user.vendorId!, user.sub);
   }
+
+  /**
+   * Generate (or rotate) the direct-Shopify webhook token. Returns the token;
+   * the portal composes the full URL the vendor pastes into Shopify's "Order
+   * payment" webhook. Rotating invalidates the previous URL.
+   */
+  @Post("shopify/connect")
+  @HttpCode(HttpStatus.OK)
+  connectShopify(@CurrentUser() user: AuthenticatedUser) {
+    return this.keys.connectShopify(user.vendorId!, user.sub);
+  }
 }

@@ -24,6 +24,8 @@ import { ConfigFlagService } from "../../common/services/config-flag.service";
 
 import { IntegrationController } from "./integration.controller";
 import { IntegrationOrderService } from "./integration-order.service";
+import { ShopifyWebhookController } from "./shopify-webhook.controller";
+import { ShopifyWebhookService } from "./shopify-webhook.service";
 import { VendorApiKeyService } from "./vendor-api-key.service";
 import { VendorIntegrationController } from "./vendor-integration.controller";
 import { WooCommerceWebhookController } from "./woocommerce-webhook.controller";
@@ -38,11 +40,17 @@ import { WooCommerceWebhookService } from "./woocommerce-webhook.service";
     IdempotencyModule,
     NotificationModule,
   ],
-  controllers: [IntegrationController, VendorIntegrationController, WooCommerceWebhookController],
+  controllers: [
+    IntegrationController,
+    VendorIntegrationController,
+    WooCommerceWebhookController,
+    ShopifyWebhookController,
+  ],
   providers: [
     IntegrationOrderService,
     VendorApiKeyService,
     WooCommerceWebhookService,
+    ShopifyWebhookService,
     ApiKeyGuard,
     ConfigFlagService,
   ],

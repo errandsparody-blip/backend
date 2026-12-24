@@ -114,6 +114,9 @@ export const adminEditProductSchema = z
     description: z.string().max(5000).nullish(),
     imageUrl: imageUrlOptional,
     imageUrls: z.array(z.string().url().max(2048)).max(12).optional(),
+    // Super-admin can set the storefront/marketplace selling price (cents).
+    // Vendors lock price at creation, so this is the admin override path.
+    retailPriceCents: z.number().int().positive("Price must be greater than $0.").max(100_000_000).optional(),
     hsCode: z.string().min(4).max(12).optional(),
     countryOfOrigin: isoCountrySchema.optional(),
     declaredValueCents: z
