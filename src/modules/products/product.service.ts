@@ -492,6 +492,7 @@ export class ProductService {
     if (patch.imageUrl !== undefined) data.imageUrl = patch.imageUrl;
     if (patch.imageUrls !== undefined)
       (data as Record<string, unknown>).imageUrls = patch.imageUrls;
+    if (patch.retailPriceCents !== undefined) data.retailPriceCents = patch.retailPriceCents;
     if (patch.weightOz !== undefined) data.weightOz = patch.weightOz;
     if (patch.lengthIn !== undefined) data.lengthIn = patch.lengthIn;
     if (patch.widthIn !== undefined) data.widthIn = patch.widthIn;
@@ -553,6 +554,8 @@ export interface AdminProductEditInput {
   description?: string | null;
   imageUrl?: string | null;
   imageUrls?: string[];
+  /** Super-admin storefront/marketplace selling price override (cents). */
+  retailPriceCents?: number;
   weightOz?: number;
   lengthIn?: number | null;
   widthIn?: number | null;

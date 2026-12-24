@@ -144,6 +144,7 @@ export const adminEditProductSchema = z
       v.description !== undefined ||
       v.imageUrl !== undefined ||
       v.imageUrls !== undefined ||
+      v.retailPriceCents !== undefined ||
       v.weightOz !== undefined ||
       v.lengthIn !== undefined ||
       v.widthIn !== undefined ||
