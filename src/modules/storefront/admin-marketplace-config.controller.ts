@@ -33,6 +33,18 @@ const shippingMarkupSchema = z.object({
 });
 type ShippingMarkupInput = z.infer<typeof shippingMarkupSchema>;
 
+// Per-country warehouse ship-from (state + postal). Blank clears it (US then
+// falls back to the warehouse env; CA falls back to the US address).
+const shipFromAddrSchema = z.object({
+  state: z.string().trim().max(3),
+  postalCode: z.string().trim().max(12),
+});
+const shipFromSchema = z.object({
+  US: shipFromAddrSchema,
+  CA: shipFromAddrSchema,
+});
+type ShipFromInput = z.infer<typeof shipFromSchema>;
+
 @Controller({ path: "admin/marketplace", version: "1" })
 @Roles(Role.SUPER_ADMIN)
 export class AdminMarketplaceConfigController {
@@ -53,6 +65,23 @@ export class AdminMarketplaceConfigController {
     @Body(new ZodValidationPipe(taxRatesSchema)) body: TaxRatesInput,
   ) {
     return this.tax.setRates(user.sub, body.rates);
+  }
+
+  @Get("ship-from")
+  getShipFrom() {
+    return this.shippingMarkup.getShipFrom();
+  }
+
+  @Put("ship-from")
+  @HttpCode(HttpStatus.OK)
+  setShipFrom(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(shipFromSchema)) body: ShipFromInput,
+  ) {
+    return this.shippingMarkup.setShipFrom(user.sub, {
+      US: { ...body.US, country: "US" },
+      CA: { ...body.CA, country: "CA" },
+    });
   }
 
   @Get("shipping-markup")

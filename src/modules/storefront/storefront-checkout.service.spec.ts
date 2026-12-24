@@ -104,6 +104,9 @@ function makeDeps(opts: { rates: unknown[]; twoSpeeds?: boolean }) {
       CA: { pctBps: 0, flatCents: 0 },
     }),
     applyTo: jest.fn((cents: number) => cents),
+    shipFromFor: jest
+      .fn()
+      .mockResolvedValue({ state: "NJ", postalCode: "07001", country: "US" }),
   };
   const service = new StorefrontCheckoutService(
     prisma as never,

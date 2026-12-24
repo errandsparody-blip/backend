@@ -128,7 +128,7 @@ export class StorefrontCheckoutService {
     const store = await this.publicStore.resolveBySlug(slug);
     const items = await this.loadItems(store.vendorId, input.items, input.stockCountry);
     const productSubtotalCents = items.reduce((s, i) => s + i.unitRetailCents * i.qty, 0);
-    const options = await this.shippingOptions(items, productSubtotalCents, input.shipAddress);
+    const options = await this.shippingOptions(items, productSubtotalCents, input.shipAddress, input.stockCountry);
     const taxCents = await this.tax.taxFor(input.shipAddress.state, productSubtotalCents);
     const schedule = await loadFeeSchedule(this.prisma);
     return {
@@ -159,7 +159,7 @@ export class StorefrontCheckoutService {
     const productSubtotalCents = items.reduce((s, i) => s + i.unitRetailCents * i.qty, 0);
 
     // Re-price shipping server-side; never trust a client-supplied amount.
-    const options = await this.shippingOptions(items, productSubtotalCents, input.shipAddress);
+    const options = await this.shippingOptions(items, productSubtotalCents, input.shipAddress, input.stockCountry);
     const chosen = options.find((o) => o.speed === input.shippingSpeed);
     if (!chosen) {
       throw new BadRequestException({
@@ -412,7 +412,7 @@ export class StorefrontCheckoutService {
       allItems.push(...items);
     }
     // One shipping estimate for the combined parcel.
-    const options = await this.shippingOptions(allItems, productSubtotalCents, input.shipAddress);
+    const options = await this.shippingOptions(allItems, productSubtotalCents, input.shipAddress, input.stockCountry);
     return {
       currency: "USD",
       productSubtotalCents,
@@ -472,7 +472,7 @@ export class StorefrontCheckoutService {
     // One consolidated shipping estimate for the combined parcel, at the cart's
     // chosen speed. If it's unavailable the whole cart stops — we never quietly
     // ship without charging.
-    const options = await this.shippingOptions(allItems, productSubtotalCents, input.shipAddress);
+    const options = await this.shippingOptions(allItems, productSubtotalCents, input.shipAddress, input.stockCountry);
     const chosen = options.find((o) => o.speed === input.shippingSpeed);
     if (!chosen) {
       throw new BadRequestException({
@@ -850,15 +850,19 @@ export class StorefrontCheckoutService {
     items: CheckoutItem[],
     declaredValueCents: number,
     addr: StorefrontShipAddress,
+    stockCountry: StockCountry = "US",
   ): Promise<BuyerShippingOption[]> {
-    const cfg = loadConfig();
     const parcel = this.buildParcel(items);
 
+    // Quote FROM the warehouse in the item's stock country (client Dec-2 bug:
+    // Canada stock was quoting from the US warehouse). Falls back to US until a
+    // Canada ship-from is configured in super-admin.
+    const from = await this.shippingMarkup.shipFromFor(stockCountry);
     const res = await this.shippo.getRates({
       fromAddress: {
-        state: cfg.WAREHOUSE_FROM_STATE,
-        postalCode: cfg.WAREHOUSE_FROM_ZIP,
-        country: "US",
+        state: from.state,
+        postalCode: from.postalCode,
+        country: from.country,
       },
       toAddress: {
         recipientName: addr.recipientName,

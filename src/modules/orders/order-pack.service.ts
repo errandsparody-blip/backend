@@ -271,6 +271,64 @@ export class OrderPackService {
     return rows.length > 0;
   }
 
+  /**
+   * A consolidated cart ships as ONE parcel under the primary leg's single
+   * label. When that label is purchased, the sibling legs (one per other vendor)
+   * must follow — otherwise they sit stuck at PENDING_PACKING and their buyers
+   * never get tracking (client Dec-2 bug). Stamp each sibling with the primary's
+   * tracking/carrier, advance it to LABEL_PURCHASED, and sync its storefront
+   * order so the buyer + that vendor see the shipment. Idempotent: skips legs
+   * already at or past LABEL_PURCHASED.
+   */
+  private async propagateLabelToConsolidatedSiblings(
+    primaryId: string,
+    label: { trackingNumber: string; carrier: string; labelUrl: string | null },
+  ): Promise<void> {
+    const sibs = await this.prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      SELECT id FROM orders WHERE consolidated_into_order_id = ${primaryId}::uuid
+    `);
+    for (const s of sibs) {
+      await this.prisma.$executeRaw(Prisma.sql`
+        UPDATE orders
+           SET status = 'LABEL_PURCHASED'::"OrderStatus",
+               carrier = ${label.carrier},
+               tracking_number = ${label.trackingNumber},
+               label_url = ${label.labelUrl},
+               updated_at = NOW()
+         WHERE id = ${s.id}::uuid
+           AND status NOT IN (
+             'LABEL_PURCHASED'::"OrderStatus",
+             'HANDED_OFF'::"OrderStatus",
+             'SHIPPED'::"OrderStatus",
+             'DELIVERED'::"OrderStatus",
+             'CANCELLED'::"OrderStatus"
+           )
+      `);
+      await this.audit
+        .log({
+          action: "order.consolidated_sibling_shipped",
+          resourceType: "order",
+          resourceId: s.id,
+          afterState: {
+            status: "LABEL_PURCHASED",
+            primaryOrderId: primaryId,
+            trackingNumber: label.trackingNumber,
+            carrier: label.carrier,
+          } as unknown as Prisma.InputJsonValue,
+        })
+        .catch(() => undefined);
+      // Mark the sibling's storefront order shipped + email its buyer tracking.
+      await this.storefrontShipmentSync
+        .syncFromFulfillmentOrder(s.id, {
+          trackingNumber: label.trackingNumber,
+          carrier: label.carrier,
+        })
+        .catch((err) =>
+          this.logger.warn({ err: `${err}`, orderId: s.id }, "storefront.shipment_sync.failed"),
+        );
+    }
+  }
+
   async listPackQueue(input: { limit: number }, scope?: ScopeLike): Promise<
     Array<{
       id: string;
@@ -1645,9 +1703,10 @@ export class OrderPackService {
           vendor_id: string;
           fulfillment_mode: string | null;
           ship_country: string | null;
+          source: string | null;
         }>
       >(Prisma.sql`
-        SELECT id, status, workflow_version, vendor_id, fulfillment_mode, ship_country
+        SELECT id, status, workflow_version, vendor_id, fulfillment_mode, ship_country, source
         FROM orders
         WHERE id = ${orderId}::uuid
         FOR UPDATE
@@ -1711,8 +1770,16 @@ export class OrderPackService {
       // throws ConflictException("insufficient_funds") if the balance
       // can't cover it — we catch that and downgrade the status to
       // AWAITING_WALLET_FUNDING instead of failing the whole call.
+      // Marketplace/storefront orders: the BUYER already paid for shipping at
+      // checkout, so the vendor's wallet is NEVER charged for the label (client
+      // Dec-2 bug — a marketplace order was debiting the vendor's wallet). We
+      // skip the debit and advance straight to SHIPPING_PAID; the platform buys
+      // the label against the shipping the buyer paid.
+      const isStorefrontOrder = (locked.source ?? "").toUpperCase() === "STOREFRONT";
       try {
-        const debit = await this.wallet.debit(
+        const debit = isStorefrontOrder
+          ? { balanceAfterCents: (await this.wallet.get(locked.vendor_id)).balanceCents }
+          : await this.wallet.debit(
           {
             vendorId: locked.vendor_id,
             amountCents: shippingCostCents,
@@ -2108,6 +2175,19 @@ export class OrderPackService {
           "storefront.shipment_sync.failed",
         ),
       );
+
+    // Consolidated cart: the sibling legs ship INSIDE this same parcel under this
+    // one label, so they'd otherwise sit stuck at PENDING_PACKING forever (client
+    // Dec-2 bug). Advance each sibling to LABEL_PURCHASED with the same
+    // tracking/carrier and sync its storefront order, so every vendor + the buyer
+    // see the shipment. Best-effort — never fails the primary's purchase.
+    await this.propagateLabelToConsolidatedSiblings(orderId, {
+      trackingNumber: label.trackingNumber,
+      carrier: label.carrier,
+      labelUrl: label.labelUrl,
+    }).catch((err) =>
+      this.logger.warn({ err: `${err}`, orderId }, "consolidated.sibling_propagate_failed"),
+    );
 
     return {
       outcome: "LABEL_PURCHASED" as const,

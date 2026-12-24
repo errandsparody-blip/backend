@@ -17,9 +17,11 @@
 import { Injectable, Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 
+import { loadConfig } from "../../common/config";
 import { PrismaService } from "../../common/prisma.service";
 
 const SHIPPING_MARKUP_KEY = "storefront_shipping_markup";
+const SHIP_FROM_KEY = "storefront_ship_from";
 
 export type MarkupCountry = "US" | "CA";
 
@@ -29,6 +31,15 @@ export interface CountryMarkup {
 }
 
 export type ShippingMarkupMap = Record<MarkupCountry, CountryMarkup>;
+
+/** Warehouse ship-from a live rate is quoted from, per stock country. Shippo
+ *  only needs state + postal + country for a rate quote. */
+export interface ShipFromAddress {
+  state: string;
+  postalCode: string;
+  country: MarkupCountry;
+}
+export type ShipFromMap = Record<MarkupCountry, ShipFromAddress>;
 
 const ZERO: CountryMarkup = { pctBps: 0, flatCents: 0 };
 
@@ -100,5 +111,79 @@ export class ShippingMarkupService {
       pctBps: Number.isFinite(pctBps) ? pctBps : 0,
       flatCents: Number.isFinite(flatCents) ? flatCents : 0,
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Per-country ship-from (client Dec-2 bug): Canada-stock orders were quoting
+  // live rates from the US warehouse, so Canada→Canada looked expensive/wrong.
+  // The super admin sets a Canada ship-from here; the quote uses the stock
+  // country's address. US defaults to the warehouse env when unset.
+  // ---------------------------------------------------------------------------
+
+  /** Ship-from address per stock country. US falls back to the warehouse env. */
+  async getShipFrom(): Promise<ShipFromMap> {
+    let envUs: ShipFromAddress = { state: "", postalCode: "", country: "US" };
+    try {
+      const cfg = loadConfig();
+      envUs = { state: cfg.WAREHOUSE_FROM_STATE, postalCode: cfg.WAREHOUSE_FROM_ZIP, country: "US" };
+    } catch {
+      /* env not loaded (tests) — leave blank */
+    }
+    try {
+      const row = await this.prisma.configuration.findUnique({ where: { key: SHIP_FROM_KEY } });
+      const raw = (row?.value ?? {}) as Partial<Record<string, Partial<ShipFromAddress>>>;
+      return {
+        US: this.coerceAddr(raw.US, "US", envUs),
+        CA: this.coerceAddr(raw.CA, "CA", { state: "", postalCode: "", country: "CA" }),
+      };
+    } catch (err) {
+      this.logger.error({ err: `${err}` }, "ship_from.load_failed");
+      return { US: envUs, CA: { state: "", postalCode: "", country: "CA" } };
+    }
+  }
+
+  /** Save the per-country ship-from (super-admin). */
+  async setShipFrom(actorId: string, map: Partial<ShipFromMap>): Promise<ShipFromMap> {
+    const current = await this.getShipFrom();
+    const clean: ShipFromMap = {
+      US: this.coerceAddr(map.US, "US", current.US),
+      CA: this.coerceAddr(map.CA, "CA", current.CA),
+    };
+    const value = clean as unknown as Prisma.InputJsonValue;
+    await this.prisma.configuration.upsert({
+      where: { key: SHIP_FROM_KEY },
+      create: {
+        key: SHIP_FROM_KEY,
+        value,
+        description: "Per-country warehouse ship-from for live shipping rates.",
+        updatedBy: actorId,
+      },
+      update: { value, updatedBy: actorId },
+    });
+    return clean;
+  }
+
+  /**
+   * The ship-from to quote FROM for a given stock country. Falls back to US when
+   * the Canada address hasn't been configured yet (so checkout never breaks —
+   * the rate is just quoted from the US warehouse until CA is set).
+   */
+  async shipFromFor(stockCountry: string | null | undefined): Promise<ShipFromAddress> {
+    const map = await this.getShipFrom();
+    const c = normaliseCountry(stockCountry);
+    const picked = map[c];
+    if (c === "CA" && (!picked.state || !picked.postalCode)) return map.US;
+    return picked;
+  }
+
+  private coerceAddr(
+    a: Partial<ShipFromAddress> | undefined,
+    country: MarkupCountry,
+    fallback: ShipFromAddress,
+  ): ShipFromAddress {
+    const state = (a?.state ?? "").toString().trim().toUpperCase();
+    const postalCode = (a?.postalCode ?? "").toString().trim().toUpperCase();
+    if (!state && !postalCode) return fallback;
+    return { state, postalCode, country };
   }
 }
