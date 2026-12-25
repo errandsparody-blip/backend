@@ -47,6 +47,7 @@ import {
 } from "../../email/email-templates";
 import { EmailService } from "../../email/email.service";
 import { NotificationService } from "../../notifications/notification.service";
+import { StorefrontShipmentSyncService } from "../../storefront/storefront-shipment-sync.service";
 
 import { ShippoService } from "./shippo.service";
 
@@ -87,6 +88,7 @@ export class ShippoWebhookController {
     private readonly prisma: PrismaService,
     private readonly notifications: NotificationService,
     private readonly email: EmailService,
+    private readonly storefrontSync: StorefrontShipmentSyncService,
   ) {}
 
   @Public()
@@ -334,6 +336,13 @@ export class ShippoWebhookController {
     if (targetStatus === "DELIVERED") {
       void this.notifyOrderDelivered(order.id).catch(() => undefined);
       void this.notifyCustomerTracking(order, "delivered").catch(() => undefined);
+      // Stamp delivery on the storefront order (+ consolidated siblings) so the
+      // buyer's return window starts counting from delivery, not shipment.
+      void this.storefrontSync
+        .syncDeliveredFromFulfillmentOrder(order.id)
+        .catch((err: unknown) =>
+          this.log.warn({ err: `${err}`, orderId: order.id }, "storefront.delivered_sync.failed"),
+        );
     }
     return undefined;
   }

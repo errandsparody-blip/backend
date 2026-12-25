@@ -211,6 +211,38 @@ describe("ShippoService — boundary helpers", () => {
       expect(errorCode(result)).toBe("shippo_intl_unsupported");
     });
 
+    it("getRates accepts a Canada origin (CA stock -> CA / US destinations)", async () => {
+      const caToCa = await svc.getRates({
+        fromAddress: { state: "ON", postalCode: "M5V 2T6", country: "CA" },
+        toAddress: {
+          line1: "6519 Stanley Avenue",
+          city: "Niagara Falls",
+          state: "ON",
+          postalCode: "L2G 7L2",
+          country: "CA",
+        },
+        parcel: { weightOz: 16, lengthIn: 9, widthIn: 6, heightIn: 3 },
+        declaredValueCents: 2_500,
+        insuranceRequested: false,
+      });
+      expect(caToCa.rates.length).toBeGreaterThan(0);
+
+      const caToUs = await svc.getRates({
+        fromAddress: { state: "ON", postalCode: "M5V 2T6", country: "CA" },
+        toAddress: {
+          line1: "1 Test Way",
+          city: "Miami",
+          state: "FL",
+          postalCode: "33101",
+          country: "US",
+        },
+        parcel: { weightOz: 16, lengthIn: 9, widthIn: 6, heightIn: 3 },
+        declaredValueCents: 2_500,
+        insuranceRequested: false,
+      });
+      expect(caToUs.rates.length).toBeGreaterThan(0);
+    });
+
     it("purchaseLabel returns a USPS-shaped tracking number when rate hints USPS", async () => {
       const resp = await svc.purchaseLabel({
         shipmentId: "shp_stub_test",

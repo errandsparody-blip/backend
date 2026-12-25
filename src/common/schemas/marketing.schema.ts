@@ -31,3 +31,14 @@ export const requestPricingGuideSchema = z.object({
 });
 
 export type RequestPricingGuideInput = z.infer<typeof requestPricingGuideSchema>;
+
+export const subscribeNewsletterSchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .email("Enter a valid email address.")
+    .max(200, "Email too long."),
+});
+
+export type SubscribeNewsletterInput = z.infer<typeof subscribeNewsletterSchema>;

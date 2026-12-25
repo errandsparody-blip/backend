@@ -21,8 +21,10 @@ import {
   type CrossVendorQuoteInput,
 } from "../../common/schemas/storefront-checkout.schema";
 import {
+  returnCancelSchema,
   returnLookupSchema,
   returnRequestSchema,
+  type ReturnCancelInput,
   type ReturnLookupInput,
   type ReturnRequestInput,
 } from "../../common/schemas/storefront-return.schema";
@@ -141,6 +143,15 @@ export class MarketplacePublicController {
   @Throttle({ default: { limit: 15, ttl: 60_000 } })
   requestReturn(@Body(new ZodValidationPipe(returnRequestSchema)) body: ReturnRequestInput) {
     return this.returns.requestCartReturn(body.email, body.references, body.reason, body.trackingNumber);
+  }
+
+  // Buyer self-cancels an open return via the token in their confirmation email.
+  @Public()
+  @Post("returns/cancel")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  cancelReturn(@Body(new ZodValidationPipe(returnCancelSchema)) body: ReturnCancelInput) {
+    return this.returns.cancelByToken(body.token);
   }
 
   // Address autocomplete (Google Places proxy — key stays server-side).

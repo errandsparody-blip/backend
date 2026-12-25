@@ -259,6 +259,53 @@ export class StorefrontOrderService {
   }
 
   /**
+   * The net refund for a return = what the vendor actually received as payout:
+   * the product subtotal (total − platform/shipping fee) minus this order's
+   * allocated Flutterwave processing fee. Shipping and processing fees are not
+   * refundable (per the store return policy). For a cart leg, the Flutterwave
+   * fee is apportioned by this leg's gross share of the whole cart, matching the
+   * earnings math exactly so the buyer gets back precisely the vendor's payout.
+   */
+  async computeNetRefundCents(reference: string): Promise<number> {
+    return (await this.computeRefundBreakdown(reference)).netCents;
+  }
+
+  /**
+   * The buyer-facing refund breakdown for a return: the merchandise they paid
+   * (gross product share, net of any discount, excluding shipping), the
+   * Flutterwave processing fee apportioned to this order, and the resulting net
+   * refund (= the vendor's payout). Shipping is non-refundable so it's excluded.
+   */
+  async computeRefundBreakdown(
+    reference: string,
+  ): Promise<{ grossCents: number; feeCents: number; netCents: number }> {
+    const rows = await this.prisma.$queryRaw<Array<{ gross_cents: number; fee_cents: number }>>(Prisma.sql`
+      SELECT
+        (so.total_cents - so.platform_fee_cents)::int AS gross_cents,
+        ROUND(
+          COALESCE(so.processor_fee_cents, 0)::numeric
+          * (so.total_cents - so.platform_fee_cents)::numeric
+          / NULLIF(
+              COALESCE((
+                SELECT SUM(s2.total_cents - s2.platform_fee_cents)
+                FROM storefront_orders s2
+                WHERE s2.cart_group_id = so.cart_group_id
+              ), (so.total_cents - so.platform_fee_cents)),
+              0)
+        )::int AS fee_cents
+      FROM storefront_orders so
+      WHERE so.reference = ${reference}
+      LIMIT 1
+    `);
+    if (!rows[0]) {
+      throw new NotFoundException({ message: "Order not found.", code: "storefront_order_not_found" });
+    }
+    const grossCents = Number(rows[0].gross_cents);
+    const feeCents = Number(rows[0].fee_cents);
+    return { grossCents, feeCents, netCents: Math.max(0, grossCents - feeCents) };
+  }
+
+  /**
    * Idempotently mark an order paid from a verified webhook event, then bridge
    * it into the fulfillment pipeline. Stock was already reserved at checkout, so
    * this only flips the status (the first webhook wins) and creates the

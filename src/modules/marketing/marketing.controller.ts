@@ -20,16 +20,39 @@ import { Public } from "../../common/decorators/public.decorator";
 import { ZodValidationPipe } from "../../common/pipes/zod-validation.pipe";
 import {
   requestPricingGuideSchema,
+  subscribeNewsletterSchema,
   type RequestPricingGuideInput,
+  type SubscribeNewsletterInput,
 } from "../../common/schemas/marketing.schema";
 
+import { NewsletterService } from "./newsletter.service";
 import { PricingGuideService } from "./pricing-guide.service";
 
 @Controller({ path: "marketing", version: "1" })
 export class MarketingController {
   private readonly logger = new Logger(MarketingController.name);
 
-  constructor(private readonly pricingGuide: PricingGuideService) {}
+  constructor(
+    private readonly pricingGuide: PricingGuideService,
+    private readonly newsletter: NewsletterService,
+  ) {}
+
+  /**
+   * POST /v1/marketing/subscribe
+   *
+   * Marketplace footer newsletter sign-up ("Never miss a new drop"). Records the
+   * address; always returns 200 (non-enumerable). Rate-limited per IP.
+   */
+  @Public()
+  @Post("subscribe")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 10, ttl: 60 * 60 * 1000 } })
+  async subscribe(
+    @Body(new ZodValidationPipe(subscribeNewsletterSchema)) body: SubscribeNewsletterInput,
+  ): Promise<{ ok: true }> {
+    await this.newsletter.subscribe(body.email);
+    return { ok: true };
+  }
 
   /**
    * POST /v1/marketing/pricing-guide

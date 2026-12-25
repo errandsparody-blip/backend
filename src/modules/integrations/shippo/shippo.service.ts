@@ -1376,15 +1376,17 @@ export class ShippoService {
         message: "Parcel dimensions cannot be negative.",
       });
     }
-    // We ship FROM a US warehouse TO the US or Canada. Anything else is
-    // not supported yet. (Canada added migration 0055 — customs declaration
-    // is attached automatically for the international leg.)
+    // We ship FROM a US or Canada warehouse TO the US or Canada. Anything else
+    // is not supported yet. (Canada added migration 0055 — customs declaration
+    // is attached automatically for the international leg. CA-origin added so
+    // Canadian stock can quote CA->CA domestic and CA->US international.)
+    const supported = new Set(["US", "CA"]);
     const dest = (req.toAddress.country ?? "US").toUpperCase();
     const origin = (req.fromAddress.country ?? "US").toUpperCase();
-    if (origin !== "US" || (dest !== "US" && dest !== "CA")) {
+    if (!supported.has(origin) || !supported.has(dest)) {
       throw new BadRequestException({
         code: "shippo_intl_unsupported",
-        message: "We ship from the US to US and Canada destinations only.",
+        message: "We ship between the US and Canada only.",
       });
     }
   }

@@ -15,6 +15,7 @@ function make(opts: {
     store_name: string | null;
     business_name: string;
     shipped_at?: Date | null;
+    delivered_at?: Date | null;
     returns_allowed?: boolean | null;
     return_window_days?: number | null;
   } | null;
@@ -51,15 +52,19 @@ function make(opts: {
     }),
   };
   const refund = jest.fn().mockResolvedValue({ refundId: "re_1", amountCents: 6100 });
+  const computeNetRefundCents = jest.fn().mockResolvedValue(6100);
+  const computeRefundBreakdown = jest
+    .fn()
+    .mockResolvedValue({ grossCents: 6100, feeCents: 0, netCents: 6100 });
   const email = { send: jest.fn().mockResolvedValue({ ok: true }) };
   const notifications = { emit: jest.fn().mockResolvedValue(undefined) };
   const service = new StorefrontReturnService(
     prisma as never,
-    { refund } as never,
+    { refund, computeNetRefundCents, computeRefundBreakdown } as never,
     email as never,
     notifications as never,
   );
-  return { service, executed, refund, email, notifications };
+  return { service, executed, refund, computeNetRefundCents, computeRefundBreakdown, email, notifications };
 }
 
 describe("StorefrontReturnService.requestReturn", () => {
@@ -101,11 +106,12 @@ describe("StorefrontReturnService.requestReturn", () => {
   });
 
   it("rejects a return past the vendor's window", async () => {
-    const shippedLongAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+    // Window counts from DELIVERY now, so the order must be delivered long ago.
+    const deliveredLongAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
     const { service } = make({
       order: {
-        id: "o1", status: "SHIPPED", buyer_name: "B", store_name: "Acme", business_name: "Acme LLC",
-        returns_allowed: true, return_window_days: 30, shipped_at: shippedLongAgo,
+        id: "o1", status: "DELIVERED", buyer_name: "B", store_name: "Acme", business_name: "Acme LLC",
+        returns_allowed: true, return_window_days: 30, delivered_at: deliveredLongAgo,
       },
     });
     await expect(service.requestReturn("b@x.com", "SF-1", "x")).rejects.toBeInstanceOf(
@@ -211,7 +217,8 @@ describe("StorefrontReturnService.approve / reject", () => {
   it("approve() issues a refund and marks approved", async () => {
     const { service, refund, executed } = make({ request: openReq });
     const res = await service.approve("rr1", "admin");
-    expect(refund).toHaveBeenCalledWith("SF-000001", "admin", undefined);
+    // Default refund is now the net vendor payout from computeNetRefundCents.
+    expect(refund).toHaveBeenCalledWith("SF-000001", "admin", 6100);
     expect(res.refundId).toBe("re_1");
     expect(executed.some((s) => s.includes("SET status = 'APPROVED'"))).toBe(true);
   });

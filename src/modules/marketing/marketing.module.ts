@@ -12,11 +12,12 @@ import { AuditModule } from "../audit/audit.module";
 import { EmailModule } from "../email/email.module";
 
 import { MarketingController } from "./marketing.controller";
+import { NewsletterService } from "./newsletter.service";
 import { PricingGuideService } from "./pricing-guide.service";
 
 @Module({
   imports: [AuditModule, EmailModule],
   controllers: [MarketingController],
-  providers: [PricingGuideService],
+  providers: [PricingGuideService, NewsletterService],
 })
 export class MarketingModule {}

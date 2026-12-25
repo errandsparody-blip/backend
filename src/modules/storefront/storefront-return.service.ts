@@ -5,6 +5,8 @@
  * approves (which issues a refund via StorefrontOrderService) or rejects. One
  * open request per order (enforced by a partial unique index). Raw SQL.
  */
+import { randomBytes } from "node:crypto";
+
 import {
   BadRequestException,
   ConflictException,
@@ -14,6 +16,7 @@ import {
 } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 
+import { loadConfig } from "../../common/config";
 import { PrismaService } from "../../common/prisma.service";
 import { EmailService } from "../email/email.service";
 import {
@@ -25,6 +28,7 @@ import { NotificationService } from "../notifications/notification.service";
 import { StorefrontOrderService } from "./storefront-order.service";
 
 const RETURNABLE_ORDER_STATUSES = new Set(["SHIPPED", "DELIVERED"]);
+const cfg = loadConfig();
 
 @Injectable()
 export class StorefrontReturnService {
@@ -53,8 +57,14 @@ export class StorefrontReturnService {
     this.assertReturnable(order);
 
     let reference: string;
+    let cancelToken: string;
     try {
-      reference = await this.insertReturn(order, email, reason, trackingNumber ?? null);
+      ({ reference, cancelToken } = await this.insertReturn(
+        order,
+        email,
+        reason,
+        trackingNumber ?? null,
+      ));
     } catch (err) {
       // The partial unique index rejects a second open request for the order.
       if (`${err}`.includes("one_open") || `${err}`.includes("unique")) {
@@ -66,11 +76,20 @@ export class StorefrontReturnService {
       throw err;
     }
 
+    // Expected refund breakdown (merchandise − Flutterwave fee = net; shipping is
+    // non-refundable). Best-effort — never block the request if pricing lookup
+    // hiccups; the email just omits the figures.
+    const breakdown = await this.orders
+      .computeRefundBreakdown(orderReference)
+      .catch(() => null);
+
     const tpl = storefrontReturnReceivedTemplate({
       reference,
       orderReference,
       storeName: order.store_name ?? order.business_name,
       buyerName: order.buyer_name,
+      cancelUrl: `${cfg.WEB_PUBLIC_URL}/marketplace/returns/cancel?token=${cancelToken}`,
+      breakdown: breakdown ?? undefined,
     });
     await this.email
       .send({
@@ -131,6 +150,7 @@ export class StorefrontReturnService {
         reference: string;
         status: string;
         shipped_at: Date | null;
+        delivered_at: Date | null;
         items: Array<{ name: string; qty: number }>;
         store_name: string | null;
         business_name: string;
@@ -140,7 +160,7 @@ export class StorefrontReturnService {
         resolved_return: string | null;
       }>
     >(Prisma.sql`
-      SELECT so.reference, so.status, so.shipped_at, so.items,
+      SELECT so.reference, so.status, so.shipped_at, so.delivered_at, so.items,
              vs.display_name AS store_name, v.business_name,
              vs.returns_allowed, vs.return_window_days,
              (SELECT rr.reference FROM storefront_return_requests rr
@@ -164,6 +184,7 @@ export class StorefrontReturnService {
         const check = this.returnableReason({
           status: r.status,
           shipped_at: r.shipped_at,
+          delivered_at: r.delivered_at,
           returns_allowed: r.returns_allowed,
           return_window_days: r.return_window_days,
         });
@@ -256,6 +277,7 @@ export class StorefrontReturnService {
         vendor_id: string;
         status: string;
         shipped_at: Date | null;
+        delivered_at: Date | null;
         buyer_name: string | null;
         store_name: string | null;
         business_name: string;
@@ -263,7 +285,7 @@ export class StorefrontReturnService {
         return_window_days: number | null;
       }>
     >(Prisma.sql`
-      SELECT so.id, so.vendor_id, so.status, so.shipped_at, so.buyer_name,
+      SELECT so.id, so.vendor_id, so.status, so.shipped_at, so.delivered_at, so.buyer_name,
              vs.display_name AS store_name, v.business_name,
              vs.returns_allowed, vs.return_window_days
       FROM storefront_orders so
@@ -279,14 +301,18 @@ export class StorefrontReturnService {
   private returnableReason(o: {
     status: string;
     shipped_at: Date | null;
+    delivered_at: Date | null;
     returns_allowed: boolean | null;
     return_window_days: number | null;
   }): string | null {
     if (!RETURNABLE_ORDER_STATUSES.has(o.status)) return "Not shipped yet.";
     if (!(o.returns_allowed ?? true)) return "This store doesn't accept returns.";
     const windowDays = o.return_window_days ?? 30;
-    if (o.shipped_at) {
-      const deadline = new Date(o.shipped_at).getTime() + windowDays * 24 * 60 * 60 * 1000;
+    // The window starts counting from DELIVERY, not shipment (client request).
+    // Until the carrier confirms delivery the window hasn't started, so the
+    // order stays returnable.
+    if (o.delivered_at) {
+      const deadline = new Date(o.delivered_at).getTime() + windowDays * 24 * 60 * 60 * 1000;
       if (Date.now() > deadline) return `The ${windowDays}-day return window has passed.`;
     }
     return null;
@@ -296,6 +322,7 @@ export class StorefrontReturnService {
   private assertReturnable(o: {
     status: string;
     shipped_at: Date | null;
+    delivered_at: Date | null;
     returns_allowed: boolean | null;
     return_window_days: number | null;
   }): void {
@@ -313,8 +340,9 @@ export class StorefrontReturnService {
       });
     }
     const windowDays = o.return_window_days ?? 30;
-    if (o.shipped_at) {
-      const deadline = new Date(o.shipped_at).getTime() + windowDays * 24 * 60 * 60 * 1000;
+    // Window counts from DELIVERY (client request); not-yet-delivered = open.
+    if (o.delivered_at) {
+      const deadline = new Date(o.delivered_at).getTime() + windowDays * 24 * 60 * 60 * 1000;
       if (Date.now() > deadline) {
         throw new BadRequestException({
           message: `The ${windowDays}-day return window for this order has passed.`,
@@ -330,19 +358,53 @@ export class StorefrontReturnService {
     email: string,
     reason: string,
     trackingNumber: string | null,
-  ): Promise<string> {
+  ): Promise<{ reference: string; cancelToken: string }> {
     const refRow = await this.prisma.$queryRaw<Array<{ n: bigint }>>(
       Prisma.sql`SELECT nextval('storefront_return_ref_seq') AS n`,
     );
     const reference = `SR-${String(Number(refRow[0]!.n)).padStart(6, "0")}`;
+    const cancelToken = randomBytes(24).toString("hex");
     await this.prisma.$executeRaw(Prisma.sql`
       INSERT INTO storefront_return_requests
         (reference, storefront_order_id, buyer_email, status, reason,
-         return_tracking_number, created_at, updated_at)
+         return_tracking_number, cancel_token, created_at, updated_at)
       VALUES (${reference}, ${order.id}::uuid, ${email}, 'REQUESTED', ${reason},
-              ${trackingNumber}, now(), now())
+              ${trackingNumber}, ${cancelToken}, now(), now())
     `);
-    return reference;
+    return { reference, cancelToken };
+  }
+
+  /**
+   * Buyer self-cancels an open return via the token in their confirmation email.
+   * No-op-safe: only an unresolved (REQUESTED) request can be cancelled.
+   */
+  async cancelByToken(token: string): Promise<{ reference: string; status: string }> {
+    const clean = token.trim();
+    if (!clean) {
+      throw new NotFoundException({ message: "Return request not found.", code: "return_not_found" });
+    }
+    const rows = await this.prisma.$queryRaw<Array<{ reference: string; status: string }>>(Prisma.sql`
+      SELECT reference, status FROM storefront_return_requests
+      WHERE cancel_token = ${clean}
+      LIMIT 1
+    `);
+    const r = rows[0];
+    if (!r) {
+      throw new NotFoundException({ message: "Return request not found.", code: "return_not_found" });
+    }
+    if (r.status !== "REQUESTED") {
+      throw new ConflictException({
+        message: `This return can no longer be cancelled (it's already ${r.status.toLowerCase()}).`,
+        code: "return_not_open",
+      });
+    }
+    await this.prisma.$executeRaw(Prisma.sql`
+      UPDATE storefront_return_requests
+      SET status = 'CANCELLED', resolved_at = now(), updated_at = now()
+      WHERE cancel_token = ${clean} AND status = 'REQUESTED'
+    `);
+    this.logger.log({ reference: r.reference }, "storefront.return.cancelled_by_buyer");
+    return { reference: r.reference, status: "CANCELLED" };
   }
 
   /** In-app + email notify the vendor that a buyer opened a return (fire-and-forget). */
@@ -374,6 +436,21 @@ export class StorefrontReturnService {
              rr.refund_id, rr.refunded_cents, rr.return_tracking_number, rr.received_at,
              rr.created_at, rr.resolved_at,
              so.reference AS order_reference, so.buyer_email, so.total_cents,
+             GREATEST(
+               0,
+               (so.total_cents - so.platform_fee_cents)
+               - ROUND(
+                   COALESCE(so.processor_fee_cents, 0)::numeric
+                   * (so.total_cents - so.platform_fee_cents)::numeric
+                   / NULLIF(
+                       COALESCE((
+                         SELECT SUM(s2.total_cents - s2.platform_fee_cents)
+                         FROM storefront_orders s2
+                         WHERE s2.cart_group_id = so.cart_group_id
+                       ), (so.total_cents - so.platform_fee_cents)),
+                       0)
+                 )
+             )::int AS net_refund_cents,
              so.status AS order_status, v.business_name
       FROM storefront_return_requests rr
       JOIN storefront_orders so ON so.id = rr.storefront_order_id
@@ -391,7 +468,11 @@ export class StorefrontReturnService {
     amountCents?: number,
   ): Promise<{ status: string; refundId: string; refundedCents: number }> {
     const req = await this.loadOpen(id);
-    const refund = await this.orders.refund(req.orderReference, actorId, amountCents);
+    // Default the refund to the vendor's NET payout (merchandise − Flutterwave
+    // fee; shipping is non-refundable) per the store return policy. An explicit
+    // amountCents from the admin still wins.
+    const net = amountCents ?? (await this.orders.computeNetRefundCents(req.orderReference));
+    const refund = await this.orders.refund(req.orderReference, actorId, net);
     await this.prisma.$executeRaw(Prisma.sql`
       UPDATE storefront_return_requests
       SET status = 'APPROVED', refund_id = ${refund.refundId}, refunded_cents = ${refund.amountCents},

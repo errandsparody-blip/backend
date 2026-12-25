@@ -2140,6 +2140,7 @@ model StorefrontOrder {
   trackingNumber      String?  @map("tracking_number")
   carrier             String?
   shippedAt           DateTime? @map("shipped_at")
+  deliveredAt         DateTime? @map("delivered_at")
 
   // Unified cart payment (Migration 0067). When the platform collects ONE charge
   // for a multi-vendor cart, each sub-order is paid out to its vendor by a
@@ -2258,6 +2259,8 @@ model StorefrontReturnRequest {
   receivedById     String?  @map("received_by") @db.Uuid
   resolvedById     String?  @map("resolved_by") @db.Uuid
   resolvedAt       DateTime? @map("resolved_at")
+  // Opaque token emailed to the buyer so they can self-cancel an open request.
+  cancelToken      String?  @unique @map("cancel_token")
   createdAt        DateTime @default(now()) @map("created_at")
   updatedAt        DateTime @updatedAt @map("updated_at")
 

@@ -24,3 +24,8 @@ export const returnRequestSchema = z.object({
   trackingNumber: z.string().trim().min(3, "Enter the return tracking number.").max(80),
 });
 export type ReturnRequestInput = z.infer<typeof returnRequestSchema>;
+
+export const returnCancelSchema = z.object({
+  token: z.string().trim().min(10, "Invalid cancel link.").max(200),
+});
+export type ReturnCancelInput = z.infer<typeof returnCancelSchema>;

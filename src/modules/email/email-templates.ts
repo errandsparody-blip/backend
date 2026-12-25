@@ -1386,8 +1386,39 @@ export function storefrontReturnReceivedTemplate(args: {
   orderReference: string;
   storeName: string;
   buyerName?: string | null;
+  /** Link that cancels this open return request (one-click, no login). */
+  cancelUrl?: string;
+  /** Expected refund if approved: merchandise − processing fee = net. */
+  breakdown?: { grossCents: number; feeCents: number; netCents: number };
 }): RenderedEmail {
   const hi = args.buyerName ? `Hi ${escape(args.buyerName)},` : "Hi there,";
+  const money = (c: number) => `$${(c / 100).toFixed(2)}`;
+  const b = args.breakdown;
+  // Expected-refund table: what they paid for the item(s), less the Flutterwave
+  // processing fee, equals what they'd get back (shipping is not refundable).
+  const breakdownHtml = b
+    ? `<div style="margin:0 0 12px 0;border:1px solid #E7E3DC;border-radius:10px;overflow:hidden;">` +
+      `<div style="padding:10px 14px;background:#FAF8F4;font-size:13px;font-weight:600;color:#2A2A2A;">If approved, your expected refund</div>` +
+      `<table role="presentation" width="100%" style="border-collapse:collapse;font-size:13px;color:#2A2A2A;">` +
+      `<tr><td style="padding:8px 14px;">Merchandise</td><td align="right" style="padding:8px 14px;">${money(b.grossCents)}</td></tr>` +
+      `<tr><td style="padding:8px 14px;color:#9C9892;">Processing fee (non-refundable)</td><td align="right" style="padding:8px 14px;color:#9C9892;">\u2212${money(b.feeCents)}</td></tr>` +
+      `<tr><td style="padding:10px 14px;border-top:1px solid #E7E3DC;font-weight:700;">Expected refund</td><td align="right" style="padding:10px 14px;border-top:1px solid #E7E3DC;font-weight:700;">${money(b.netCents)}</td></tr>` +
+      `</table></div>` +
+      `<p style="margin:0 0 12px 0;color:#9C9892;font-size:12px;">Shipping is not refundable. Final amount is confirmed after our team inspects the returned item(s).</p>`
+    : "";
+  const cancelHtml = args.cancelUrl
+    ? `<p style="margin:0 0 12px 0;">Changed your mind? You can <a href="${escape(args.cancelUrl)}" style="color:#2A2A2A;text-decoration:underline;">cancel this return request</a> while it's still being reviewed.</p>`
+    : "";
+  const breakdownText = b
+    ? `\n\nIf approved, your expected refund:\n` +
+      `  Merchandise: ${money(b.grossCents)}\n` +
+      `  Processing fee (non-refundable): -${money(b.feeCents)}\n` +
+      `  Expected refund: ${money(b.netCents)}\n` +
+      `Shipping is not refundable. Final amount confirmed after inspection.`
+    : "";
+  const cancelText = args.cancelUrl
+    ? `\n\nChanged your mind? Cancel this return while it's under review: ${args.cancelUrl}`
+    : "";
   return {
     subject: `We received your return request (${args.reference})`,
     html: shell({
@@ -1396,12 +1427,17 @@ export function storefrontReturnReceivedTemplate(args: {
       bodyHtml:
         `<p style="margin:0 0 12px 0;">${hi}</p>` +
         `<p style="margin:0 0 12px 0;">We've received your return request <strong>${escape(args.reference)}</strong> for order <strong>${escape(args.orderReference)}</strong> from ${escape(args.storeName)}. Our team will review it and email you the outcome.</p>` +
+        breakdownHtml +
+        cancelHtml +
         `<p style="margin:16px 0 0 0;color:#9C9892;font-size:13px;">— The USA Errands team</p>`,
     }),
     text:
       `${args.buyerName ? `Hi ${args.buyerName},` : "Hi there,"}\n\n` +
       `We've received your return request ${args.reference} for order ${args.orderReference} from ${args.storeName}. ` +
-      `We'll review it and email you the outcome.\n\n— The USA Errands team`,
+      `We'll review it and email you the outcome.` +
+      breakdownText +
+      cancelText +
+      `\n\n— The USA Errands team`,
   };
 }
 
@@ -1607,13 +1643,9 @@ export function storefrontVendorSaleTemplate(args: {
   payoutOn?: string | null;
 }): RenderedEmail {
   const items = `${args.units} item${args.units === 1 ? "" : "s"}`;
-  const earnings =
-    typeof args.earningsCents === "number"
-      ? `$${(args.earningsCents / 100).toFixed(2)}`
-      : null;
-  const payoutLine = args.payoutOn
-    ? `Your earnings${earnings ? ` of <strong>${earnings}</strong>` : ""} are in your storefront wallet and will pay out to your account around <strong>${escape(args.payoutOn)}</strong> (after your return window).`
-    : `Your earnings${earnings ? ` of <strong>${earnings}</strong>` : ""} are in your storefront wallet and pay out automatically after your return window.`;
+  // Client request: keep this simple and point the vendor to the Earnings tab for
+  // the exact payout figures rather than quoting an amount/date in the email.
+  const payoutLine = `Please check your <strong>Earnings</strong> tab for the payout details.`;
   return {
     subject: `New sale — order ${args.orderRef}`,
     html: shell({
@@ -1623,12 +1655,12 @@ export function storefrontVendorSaleTemplate(args: {
         `<p style="margin:0 0 12px 0;">Hi ${escape(args.businessName)}, you have a new order <strong>${escape(args.orderRef)}</strong> for <strong>${items}</strong>.</p>` +
         `<p style="margin:0 0 12px 0;">USA Errands handles picking, packing and shipping from our warehouse — there's nothing you need to do.</p>` +
         `<p style="margin:0 0 12px 0;">${payoutLine}</p>`,
-      cta: { label: "View earnings", href: `${cfg.WEB_PUBLIC_URL}/storefront` },
+      cta: { label: "View earnings", href: `${cfg.WEB_PUBLIC_URL}/storefront/earnings` },
     }),
     text:
       `You made a sale — order ${args.orderRef} for ${items}.\n\n` +
       `USA Errands handles fulfillment; there's nothing for you to do. ` +
-      `Your earnings are in your storefront wallet and pay out after your return window.\n` +
+      `Please check your Earnings tab for the payout details.\n` +
       `View earnings: ${cfg.WEB_PUBLIC_URL}/storefront`,
   };
 }

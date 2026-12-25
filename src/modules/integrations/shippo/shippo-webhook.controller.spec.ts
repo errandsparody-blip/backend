@@ -55,14 +55,18 @@ function makeController(opts: {
   };
   const notifications = { emit: jest.fn().mockResolvedValue(undefined) };
   const email = { send: jest.fn().mockResolvedValue({ ok: true }) };
+  const storefrontSync = {
+    syncDeliveredFromFulfillmentOrder: jest.fn().mockResolvedValue(undefined),
+  };
 
   const controller = new ShippoWebhookController(
     shippo as never,
     prisma as never,
     notifications as never,
     email as never,
+    storefrontSync as never,
   );
-  return { controller, prisma, shippo, email, tx: opts.tx };
+  return { controller, prisma, shippo, email, storefrontSync, tx: opts.tx };
 }
 
 function payload(status: string, trackingNumber = "1Z-TEST") {

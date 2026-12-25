@@ -157,6 +157,31 @@ export class StorefrontShipmentSyncService {
     }
   }
 
+  /**
+   * Propagate a DELIVERED carrier event from a fulfillment order back to its
+   * storefront order (and any consolidated sibling legs on the same shipment).
+   * Stamps delivered_at so the buyer's return window starts counting from
+   * delivery, not shipment (client request). Best-effort + idempotent: the
+   * conditional UPDATE only advances orders that aren't already DELIVERED/
+   * REFUNDED, and a re-run is a no-op.
+   */
+  async syncDeliveredFromFulfillmentOrder(fulfillmentOrderId: string): Promise<void> {
+    // The delivered leg itself, plus any sibling legs consolidated onto the same
+    // shipment (they share one tracking number and were shipped together).
+    await this.prisma.$executeRaw(Prisma.sql`
+      UPDATE storefront_orders so
+      SET status = 'DELIVERED', delivered_at = now(), updated_at = now()
+      WHERE (
+              so.fulfillment_order_id = ${fulfillmentOrderId}::uuid
+              OR so.fulfillment_order_id IN (
+                SELECT id FROM orders
+                WHERE consolidated_into_order_id = ${fulfillmentOrderId}::uuid
+              )
+            )
+        AND so.status NOT IN ('DELIVERED', 'REFUNDED', 'CANCELLED')
+    `);
+  }
+
   private async sendTrackingEmail(
     so: ShippedStorefrontOrder,
     info: { trackingNumber: string; carrier: string | null },
