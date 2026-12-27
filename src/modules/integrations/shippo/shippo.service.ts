@@ -506,7 +506,26 @@ export class ShippoService {
     // shipment payload. We pass them as objects rather than ID refs to
     // avoid the extra round-trip needed to pre-create address records.
     // Held in locals so the flat-rate shipments below can reuse them.
-    const addressFrom = this.getShipFromAddress(req.senderOverride);
+    //
+    // Origin resolution (client Dec-2026: Canada stock was quoting from the US
+    // warehouse, so CA and US rates were identical). getShipFromAddress only
+    // knows the env (US) warehouse plus any explicit admin sender override — it
+    // has no notion of the item's stock country. The storefront already computes
+    // the correct per-country ship-from (shipFromFor(stockCountry)) and passes it
+    // as req.fromAddress, so when there's no explicit senderOverride we overlay
+    // that address's province / postal / country onto the base sender. For US
+    // stock this is a no-op (it equals the env warehouse); for CA stock it flips
+    // the origin to the Canadian warehouse so Shippo prices a Canadian shipment.
+    const baseFrom = this.getShipFromAddress(req.senderOverride);
+    const addressFrom =
+      !req.senderOverride && req.fromAddress.postalCode
+        ? {
+            ...baseFrom,
+            state: req.fromAddress.state || baseFrom.state,
+            zip: req.fromAddress.postalCode || baseFrom.zip,
+            country: (req.fromAddress.country || baseFrom.country).toUpperCase(),
+          }
+        : baseFrom;
     const addressTo: Record<string, string> = {
       // Recipient name as printed on the label. Trim and fall back to a
       // placeholder only if the caller genuinely has no name on file —
