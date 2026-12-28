@@ -405,6 +405,8 @@ model Vendor {
   // connects WooCommerce.
   woocommerceWebhookToken String? @unique @map("woocommerce_webhook_token")
   shopifyWebhookToken     String? @unique @map("shopify_webhook_token")
+  // Outbound: where to POST tracking when an integration order ships (any platform).
+  trackingWebhookUrl      String? @map("tracking_webhook_url")
 
   createdAt     DateTime      @default(now()) @map("created_at")
   updatedAt     DateTime      @updatedAt @map("updated_at")

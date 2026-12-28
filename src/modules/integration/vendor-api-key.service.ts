@@ -45,6 +45,8 @@ export interface IntegrationSettings {
   /** Direct-Shopify webhook token (embedded in the webhook URL the vendor pastes
    *  into Shopify). Null until they connect. */
   shopifyWebhookToken: string | null;
+  /** Where USA Errands POSTs tracking when an integration order ships. Null = off. */
+  trackingWebhookUrl: string | null;
 }
 
 @Injectable()
@@ -119,9 +121,13 @@ export class VendorApiKeyService {
     // woocommerce_webhook_token read via raw SQL — the sandbox Prisma client may
     // not include the migration-0086 column yet.
     const tokRows = await this.prisma.$queryRaw<
-      Array<{ woocommerce_webhook_token: string | null; shopify_webhook_token: string | null }>
+      Array<{
+        woocommerce_webhook_token: string | null;
+        shopify_webhook_token: string | null;
+        tracking_webhook_url: string | null;
+      }>
     >(
-      Prisma.sql`SELECT woocommerce_webhook_token, shopify_webhook_token FROM vendors WHERE id = ${vendorId}::uuid`,
+      Prisma.sql`SELECT woocommerce_webhook_token, shopify_webhook_token, tracking_webhook_url FROM vendors WHERE id = ${vendorId}::uuid`,
     );
     return {
       defaultCarrierService: vendor.integrationDefaultCarrierService,
@@ -129,6 +135,7 @@ export class VendorApiKeyService {
       keys: await this.listKeys(vendorId),
       woocommerceWebhookToken: tokRows[0]?.woocommerce_webhook_token ?? null,
       shopifyWebhookToken: tokRows[0]?.shopify_webhook_token ?? null,
+      trackingWebhookUrl: tokRows[0]?.tracking_webhook_url ?? null,
     };
   }
 
@@ -189,7 +196,16 @@ export class VendorApiKeyService {
     if (input.defaultInsurance !== undefined) {
       data.integrationDefaultInsurance = input.defaultInsurance;
     }
-    await this.prisma.vendor.update({ where: { id: vendorId }, data });
+    if (Object.keys(data).length > 0) {
+      await this.prisma.vendor.update({ where: { id: vendorId }, data });
+    }
+    // tracking_webhook_url via raw SQL — the sandbox Prisma client may predate the
+    // migration-0095 column.
+    if (input.trackingWebhookUrl !== undefined) {
+      await this.prisma.$executeRaw(
+        Prisma.sql`UPDATE vendors SET tracking_webhook_url = ${input.trackingWebhookUrl} WHERE id = ${vendorId}::uuid`,
+      );
+    }
     await this.audit.log({
       actorId,
       action: "integration.settings.updated",

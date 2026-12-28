@@ -64,6 +64,7 @@ import { CarrierPackagingRegistryService } from "../../common/services/carrier-p
 import { PackagingLibraryService } from "../../common/services/packaging-library.service";
 import { AuditService } from "../audit/audit.service";
 import { NotificationService } from "../notifications/notification.service";
+import { IntegrationTrackingSyncService } from "../integration/integration-tracking-sync.service";
 import { StorefrontShipmentSyncService } from "../storefront/storefront-shipment-sync.service";
 import {
   ShippoService,
@@ -234,6 +235,8 @@ export class OrderPackService {
     // Migration 0059 / Layer 9 — when a storefront-sourced order's label is
     // purchased, propagate tracking to the storefront order + email the buyer.
     private readonly storefrontShipmentSync: StorefrontShipmentSyncService,
+    // Push tracking back to an integration-sourced order's store webhook on ship.
+    private readonly integrationTrackingSync: IntegrationTrackingSyncService,
     // USA + Canada (0082): resolves the processing admin's Shippo sender
     // profile for an order's label.
     private readonly senderProfiles: SenderProfileService,
@@ -2174,6 +2177,18 @@ export class OrderPackService {
           { err: `${err}`, orderId },
           "storefront.shipment_sync.failed",
         ),
+      );
+
+    // If this order came from an external store (WooCommerce / Shopify / API),
+    // push the tracking to the vendor's configured webhook so their platform can
+    // write it back. Best-effort — never fails a completed label purchase.
+    await this.integrationTrackingSync
+      .pushForOrder(orderId, {
+        trackingNumber: label.trackingNumber,
+        carrier: label.carrier,
+      })
+      .catch((err) =>
+        this.logger.warn({ err: `${err}`, orderId }, "integration.tracking_sync.failed"),
       );
 
     // Consolidated cart: the sibling legs ship INSIDE this same parcel under this

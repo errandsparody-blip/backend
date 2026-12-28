@@ -30,6 +30,7 @@ import { AuditService } from "../audit/audit.service";
 import { ShippoService } from "../integrations/shippo/shippo.service";
 import { NotificationService } from "../notifications/notification.service";
 import { StorefrontShipmentSyncService } from "../storefront/storefront-shipment-sync.service";
+import { IntegrationTrackingSyncService } from "../integration/integration-tracking-sync.service";
 import { SenderProfileService } from "../admin/sender-profile.service";
 import { WalletService } from "../wallet/wallet.service";
 
@@ -99,6 +100,11 @@ describe("OrderPackService — pre-flight validation", () => {
         {
           provide: StorefrontShipmentSyncService,
           useValue: storefrontShipmentSync,
+        },
+        // Integration tracking push (no integration orders in these tests → no-op).
+        {
+          provide: IntegrationTrackingSyncService,
+          useValue: { pushForOrder: jest.fn().mockResolvedValue(undefined) },
         },
         // Sender-profile resolver (0082). No profiles in these tests → the
         // env warehouse address is used, unchanged.

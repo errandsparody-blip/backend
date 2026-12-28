@@ -201,8 +201,22 @@ export const updateIntegrationSettingsSchema = z
       .optional()
       .or(z.literal("").transform(() => null)),
     defaultInsurance: z.boolean().optional(),
+    // Where to POST tracking when an order ships. A valid http(s) URL, or empty
+    // string / null to clear it.
+    trackingWebhookUrl: z
+      .string()
+      .trim()
+      .url("Enter a valid URL (https://…).")
+      .max(500)
+      .nullable()
+      .optional()
+      .or(z.literal("").transform(() => null)),
   })
-  .refine((d) => d.defaultCarrierService !== undefined || d.defaultInsurance !== undefined, {
-    message: "Provide at least one setting to update.",
-  });
+  .refine(
+    (d) =>
+      d.defaultCarrierService !== undefined ||
+      d.defaultInsurance !== undefined ||
+      d.trackingWebhookUrl !== undefined,
+    { message: "Provide at least one setting to update." },
+  );
 export type UpdateIntegrationSettingsInput = z.infer<typeof updateIntegrationSettingsSchema>;
