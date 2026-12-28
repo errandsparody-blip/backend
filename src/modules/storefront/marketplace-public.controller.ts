@@ -16,9 +16,11 @@ import {
   confirmPaymentSchema,
   crossVendorCheckoutSchema,
   crossVendorQuoteSchema,
+  resumePaymentSchema,
   type ConfirmPaymentInput,
   type CrossVendorCheckoutInput,
   type CrossVendorQuoteInput,
+  type ResumePaymentInput,
 } from "../../common/schemas/storefront-checkout.schema";
 import {
   returnCancelSchema,
@@ -143,6 +145,16 @@ export class MarketplacePublicController {
   @Throttle({ default: { limit: 15, ttl: 60_000 } })
   requestReturn(@Body(new ZodValidationPipe(returnRequestSchema)) body: ReturnRequestInput) {
     return this.returns.requestCartReturn(body.email, body.references, body.reason, body.trackingNumber);
+  }
+
+  // Resume an unpaid order: mint a fresh hosted-checkout link from the order
+  // reference + buyer email. Returns { checkoutUrl } for the buyer to pay.
+  @Public()
+  @Post("resume-payment")
+  @HttpCode(HttpStatus.OK)
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  resumePayment(@Body(new ZodValidationPipe(resumePaymentSchema)) body: ResumePaymentInput) {
+    return this.checkout.resumePayment(body.reference, body.email);
   }
 
   // Buyer self-cancels an open return via the token in their confirmation email.

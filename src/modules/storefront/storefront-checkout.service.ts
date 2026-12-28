@@ -19,11 +19,14 @@ import {
   ConflictException,
   Injectable,
   Logger,
+  NotFoundException,
 } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 import { randomUUID } from "crypto";
 
 import { loadConfig } from "../../common/config";
+import { EmailService } from "../email/email.service";
+import { storefrontResumePaymentTemplate } from "../email/email-templates";
 import {
   fulfillmentFeeForUnits,
   loadFeeSchedule,
@@ -118,6 +121,7 @@ export class StorefrontCheckoutService {
     private readonly discounts: DiscountService,
     private readonly tax: StorefrontTaxService,
     private readonly shippingMarkup: ShippingMarkupService,
+    private readonly email: EmailService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -440,6 +444,7 @@ export class StorefrontCheckoutService {
   async createCrossVendorOrder(input: CrossVendorCheckoutInput): Promise<{
     results: Array<{ slug: string; reference: string; checkoutUrl: string }>;
     errors: Array<{ slug: string; message: string; code?: string }>;
+    orderReferences?: string[];
   }> {
     // Email is mandatory + must be genuinely deliverable (order updates go here).
     await assertEmailDeliverable(input.buyerEmail, this.logger);
@@ -532,7 +537,7 @@ export class StorefrontCheckoutService {
         });
       }
     }
-    return { results, errors };
+    return { results, errors, orderReferences: results.map((r) => r.reference) };
   }
 
   /**
@@ -584,10 +589,11 @@ export class StorefrontCheckoutService {
   ): Promise<{
     results: Array<{ slug: string; reference: string; checkoutUrl: string }>;
     errors: Array<{ slug: string; message: string; code?: string }>;
+    orderReferences?: string[];
   }> {
     const collector = this.platformCollector();
 
-    const persisted: Array<{ orderId: string; totalCents: number; items: CheckoutItem[] }> = [];
+    const persisted: Array<{ orderId: string; totalCents: number; items: CheckoutItem[]; reference: string }> = [];
     try {
       for (let i = 0; i < legs.length; i++) {
         const leg = legs[i]!;
@@ -610,7 +616,7 @@ export class StorefrontCheckoutService {
           },
           { collectorProcessor: collector.key },
         );
-        persisted.push({ orderId: p.orderId, totalCents: p.totalCents, items: leg.items });
+        persisted.push({ orderId: p.orderId, totalCents: p.totalCents, items: leg.items, reference: p.reference });
       }
     } catch (err) {
       for (const p of persisted) await this.compensate(p.orderId, p.items);
@@ -667,11 +673,150 @@ export class StorefrontCheckoutService {
       WHERE cart_group_id = ${cartGroupId}::uuid
     `);
 
-    // ONE result → the web shows a single "Complete payment" button.
+    // ONE result → the web shows a single "Complete payment" button. The payment
+    // reference stays CART-<id> (needed to route + distribute the charge), but we
+    // also return the human SF-xxxxx order numbers so the buyer sees short, real
+    // order references on the confirmation instead of the long cart UUID.
     return {
       results: [{ slug: "cart", reference: `CART-${cartGroupId}`, checkoutUrl }],
       errors: [],
+      orderReferences: persisted.map((p) => p.reference),
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Resume payment (buyer returns to pay an order they left unpaid)
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Re-open the hosted checkout for an order the buyer left in PENDING_PAYMENT.
+   * Matched by order reference + buyer email (an SF-xxxxx sub-order ref or a
+   * CART-<id> cart ref both work). Stock is still reserved while the order is
+   * PENDING_PAYMENT, so this just mints a fresh payment link for the same
+   * amount; once the abandoned-cart sweep has cancelled the order, we report it
+   * expired (the buyer must re-order). Returns a new hosted checkout URL.
+   */
+  async resumePayment(reference: string, buyerEmail: string): Promise<{ checkoutUrl: string }> {
+    const email = buyerEmail.trim().toLowerCase();
+    const ref = reference.trim();
+    const cartIdFromRef = ref.startsWith("CART-") ? ref.slice("CART-".length) : null;
+
+    // Find the order (scoped to the buyer) and its cart group, if any.
+    const anchor = await this.prisma.$queryRaw<Array<{ cart_group_id: string | null }>>(
+      cartIdFromRef
+        ? Prisma.sql`SELECT cart_group_id FROM storefront_orders
+             WHERE cart_group_id = ${cartIdFromRef}::uuid AND lower(buyer_email) = ${email} LIMIT 1`
+        : Prisma.sql`SELECT cart_group_id FROM storefront_orders
+             WHERE reference = ${ref} AND lower(buyer_email) = ${email} LIMIT 1`,
+    );
+    if (!anchor[0]) {
+      throw new NotFoundException({
+        message: "We couldn't find an order with that number and email.",
+        code: "storefront_order_not_found",
+      });
+    }
+    const groupId = anchor[0].cart_group_id ?? cartIdFromRef;
+
+    const orders = await this.prisma.$queryRaw<
+      Array<{ reference: string; status: string; total_cents: number; buyer_name: string | null }>
+    >(
+      groupId
+        ? Prisma.sql`SELECT reference, status, total_cents, buyer_name FROM storefront_orders
+             WHERE cart_group_id = ${groupId}::uuid AND lower(buyer_email) = ${email}`
+        : Prisma.sql`SELECT reference, status, total_cents, buyer_name FROM storefront_orders
+             WHERE reference = ${ref} AND lower(buyer_email) = ${email}`,
+    );
+
+    const pending = orders.filter((o) => o.status === "PENDING_PAYMENT");
+    if (pending.length === 0) {
+      const PAID = new Set(["PAID", "FULFILLING", "SHIPPED", "DELIVERED"]);
+      if (orders.some((o) => PAID.has(o.status))) {
+        throw new ConflictException({ message: "This order has already been paid.", code: "already_paid" });
+      }
+      throw new ConflictException({
+        message: "This order expired before it was paid, so it can no longer be completed. Please place a new order.",
+        code: "order_expired",
+      });
+    }
+
+    const totalCents = pending.reduce((s, o) => s + o.total_cents, 0);
+    const collector = this.platformCollector();
+    const web = loadConfig().WEB_PUBLIC_URL;
+    const chargeRef = groupId ? `CART-${groupId}` : pending[0]!.reference;
+    const res = await collector.processor.createPlatformCheckout({
+      reference: chargeRef,
+      amountCents: totalCents,
+      currency: "USD",
+      buyerEmail: email,
+      buyerName: pending[0]!.buyer_name ?? undefined,
+      successUrl: `${web}/marketplace/checkout?paid=1`,
+      cancelUrl: `${web}/marketplace/checkout?cancelled=1`,
+      metadata: groupId ? { cartGroupId: groupId } : { reference: pending[0]!.reference },
+    });
+
+    // Stamp the fresh payment ref on the still-pending orders so the webhook /
+    // confirm resolves them from this new charge.
+    await this.prisma.$executeRaw(
+      groupId
+        ? Prisma.sql`UPDATE storefront_orders
+             SET payment_ref = ${res.paymentRef}, payment_intent_id = ${res.paymentRef}, updated_at = now()
+             WHERE cart_group_id = ${groupId}::uuid AND status = 'PENDING_PAYMENT'`
+        : Prisma.sql`UPDATE storefront_orders
+             SET payment_ref = ${res.paymentRef}, payment_intent_id = ${res.paymentRef}, updated_at = now()
+             WHERE reference = ${ref} AND status = 'PENDING_PAYMENT'`,
+    );
+
+    this.logger.log({ reference: chargeRef }, "storefront.payment.resumed");
+    return { checkoutUrl: res.checkoutUrl };
+  }
+
+  /**
+   * Email a "finish your payment" link to buyers whose order is still unpaid —
+   * after `minAgeMinutes` (so we don't nag someone mid-payment) and before the
+   * abandoned sweep cancels it at `maxAgeMinutes`. One reminder per cart (or
+   * standalone order); the email idempotency key makes repeated job runs a no-op.
+   * Returns how many reminders were sent.
+   */
+  async remindUnpaidOrders(minAgeMinutes = 7, maxAgeMinutes = 20): Promise<number> {
+    const rows = await this.prisma.$queryRaw<
+      Array<{ reference: string; buyer_email: string; buyer_name: string | null; cart_group_id: string | null }>
+    >(Prisma.sql`
+      SELECT reference, buyer_email, buyer_name, cart_group_id
+      FROM storefront_orders
+      WHERE status = 'PENDING_PAYMENT'
+        AND created_at <  now() - (${minAgeMinutes} * interval '1 minute')
+        AND created_at >= now() - (${maxAgeMinutes} * interval '1 minute')
+      ORDER BY created_at ASC
+      LIMIT 200
+    `);
+
+    const seen = new Set<string>();
+    const web = loadConfig().WEB_PUBLIC_URL;
+    let sent = 0;
+    for (const o of rows) {
+      const key = o.cart_group_id ?? o.reference; // one reminder per cart/order
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const payUrl = `${web}/marketplace/pay?ref=${encodeURIComponent(o.reference)}&email=${encodeURIComponent(o.buyer_email)}`;
+      const tpl = storefrontResumePaymentTemplate({
+        reference: o.reference,
+        payUrl,
+        buyerName: o.buyer_name,
+      });
+      const res = await this.email
+        .send({
+          to: o.buyer_email,
+          subject: tpl.subject,
+          html: tpl.html,
+          text: tpl.text,
+          type: "storefront.resume_payment",
+          idempotencyKey: `storefront_resume:${key}`,
+        })
+        .catch(() => ({ ok: false }));
+      if ((res as { ok?: boolean }).ok) sent++;
+    }
+    if (sent > 0) this.logger.log({ sent }, "storefront.resume_reminder.sent");
+    return sent;
   }
 
   // ---------------------------------------------------------------------------

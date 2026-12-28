@@ -108,6 +108,7 @@ function makeDeps(opts: { rates: unknown[]; twoSpeeds?: boolean }) {
       .fn()
       .mockResolvedValue({ state: "NJ", postalCode: "07001", country: "US" }),
   };
+  const email = { send: jest.fn().mockResolvedValue({ ok: true }) };
   const service = new StorefrontCheckoutService(
     prisma as never,
     shippo as never,
@@ -116,8 +117,9 @@ function makeDeps(opts: { rates: unknown[]; twoSpeeds?: boolean }) {
     discounts as never,
     tax as never,
     shippingMarkup as never,
+    email as never,
   );
-  return { service, createCheckout, createPlatformCheckout, executed, prisma, discounts, tax, shippo };
+  return { service, createCheckout, createPlatformCheckout, executed, prisma, discounts, tax, shippo, email };
 }
 
 const STD_ONLY = [
@@ -226,6 +228,7 @@ describe("StorefrontCheckoutService.sweepAbandonedReservations", () => {
     };
     const service = new StorefrontCheckoutService(
       prisma as never,
+      {} as never,
       {} as never,
       {} as never,
       {} as never,

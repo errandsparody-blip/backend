@@ -117,3 +117,11 @@ export const crossVendorCheckoutSchema = z.object({
   stockCountry: stockCountrySchema,
 });
 export type CrossVendorCheckoutInput = z.infer<typeof crossVendorCheckoutSchema>;
+
+// Resume an unpaid order: look it up by its reference (SF-xxxxx or CART-<id>) +
+// the buyer's email, and mint a fresh hosted-checkout link.
+export const resumePaymentSchema = z.object({
+  reference: z.string().trim().min(3, "Enter your order number.").max(60),
+  email: z.string().trim().toLowerCase().email("Enter a valid email.").max(254),
+});
+export type ResumePaymentInput = z.infer<typeof resumePaymentSchema>;

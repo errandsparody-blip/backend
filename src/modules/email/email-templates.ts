@@ -1629,6 +1629,35 @@ export function storefrontOrderConfirmedTemplate(args: {
 }
 
 /**
+ * Buyer "finish your payment" — sent for an order left unpaid (PENDING_PAYMENT)
+ * before the abandoned-cart sweep cancels it. The link reopens the hosted
+ * checkout via the /marketplace/pay resume page.
+ */
+export function storefrontResumePaymentTemplate(args: {
+  reference: string;
+  payUrl: string;
+  buyerName?: string | null;
+}): RenderedEmail {
+  const hi = args.buyerName ? `Hi ${escape(args.buyerName)},` : "Hi there,";
+  return {
+    subject: `Finish your payment — order ${args.reference}`,
+    html: shell({
+      eyebrow: "  Payment pending",
+      title: "Your order is reserved — finish paying",
+      bodyHtml:
+        `<p style="margin:0 0 12px 0;">${hi}</p>` +
+        `<p style="margin:0 0 12px 0;">Your order <strong>${escape(args.reference)}</strong> is being held for you, but payment hasn't come through yet. Tap below to complete it before the hold expires.</p>` +
+        `<p style="margin:0 0 12px 0;color:#9C9892;font-size:13px;">If you've already paid, you can ignore this.</p>`,
+      cta: { label: "Complete payment", href: args.payUrl },
+    }),
+    text:
+      `${args.buyerName ? `Hi ${args.buyerName},` : "Hi there,"}\n\n` +
+      `Your order ${args.reference} is reserved but not yet paid. Complete payment here before the hold expires:\n${args.payUrl}\n\n` +
+      `If you've already paid, ignore this.`,
+  };
+}
+
+/**
  * Vendor "you made a sale" — sent to the vendor's active users when a paid
  * marketplace/storefront order comes in. USA Errands fulfils it; the vendor's
  * only job is to keep stock in the warehouse. Their earnings are credited to

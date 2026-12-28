@@ -1041,6 +1041,15 @@ export class StorefrontOrderService {
              so.product_subtotal_cents, so.discount_code, so.discount_cents,
              so.shipping_cents, so.tax_cents, so.total_cents,
              so.shipping_speed,
+             -- cart_group_id marks a multi-vendor order; cart_shipping_cents is the
+             -- buyer-paid shipping for the WHOLE cart (charged once, stored on one
+             -- leg) so the admin sees the true shipping for the multi-vendor order
+             -- rather than a per-vendor figure that reads like a vendor charge.
+             so.cart_group_id,
+             COALESCE((
+               SELECT SUM(s2.shipping_cents) FROM storefront_orders s2
+               WHERE s2.cart_group_id = so.cart_group_id
+             ), so.shipping_cents) AS cart_shipping_cents,
              so.tracking_number, so.carrier, so.payout_status, so.payout_release_at,
              so.created_at, so.paid_at, so.shipped_at
       FROM storefront_orders so

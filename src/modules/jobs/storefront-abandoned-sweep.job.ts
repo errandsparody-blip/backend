@@ -34,6 +34,13 @@ export class StorefrontAbandonedSweepJob {
 
   @Cron("*/5 * * * *", { name: "storefront-abandoned-sweep", timeZone: "UTC" })
   async run(): Promise<void> {
+    // First nudge buyers whose order is still unpaid but not yet abandoned, so
+    // they get a "finish your payment" link BEFORE the sweep below cancels it.
+    try {
+      await this.checkout.remindUnpaidOrders(7, ABANDON_AFTER_MINUTES);
+    } catch (err) {
+      this.logger.warn({ err: `${err}` }, "Storefront resume-payment reminder failed.");
+    }
     try {
       const released = await this.checkout.sweepAbandonedReservations(ABANDON_AFTER_MINUTES);
       if (released > 0) {
